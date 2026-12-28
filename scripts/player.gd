@@ -582,9 +582,10 @@ func _update_anim() -> void:
 				var length: float = view.anim_length(dodge_anim)
 				view.play_timed(dodge_anim, [0.0, length * 0.55, length], [dur * 0.62, dur * 0.38], blend_a)
 		St.BLOCK:
-			if view.current() != "Sword_Block":
-				# 拉到举盾姿势附近并略放慢，避免一闪而过。
-				view.play_once("Sword_Block", 0.35, blend_a, 0.18)
+			# Sword_Block 是一下一下的格挡动作，停在前段也不是举盾姿势。
+			# 按住期间改用循环的 Idle_Shield：盾在身前，保持持续防御姿态。
+			if view.current() != "Idle_Shield":
+				view.play("Idle_Shield", 1.0, blend_a)
 		St.DRINK:
 			if view.current() != "M2M_Consume Item":
 				view.play_timed("M2M_Consume Item", [0.7, 1.7, 2.6], [float(ConfigDB.p("potionDuration", 0.9)) * 0.7, float(ConfigDB.p("potionDuration", 0.9)) * 0.55], blend_a)

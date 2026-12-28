@@ -359,6 +359,17 @@ func pose_at(name: String, time: float, blend: float = 0.12) -> void:
 	anim.seek(time, true)
 	anim.speed_scale = 0.0
 
+## 直接摆到指定动画时间，不重新混合，供按判定时刻驱动的挥砍使用。
+func scrub(name: String, time: float) -> void:
+	if not has(name):
+		return
+	segments.clear()
+	# 精防会触发 hitstop。动画停住后，同一动作上只 seek 会改时间但不改骨骼，
+	# 后续挥砍就停在上一刀末势。重新 play 后再 seek，姿势才会跟上。
+	anim.play(name, 0.0)
+	anim.seek(clampf(time, 0.0, anim_length(name)), true)
+	anim.speed_scale = 0.0
+
 func seek_ratio(r: float) -> void:
 	if anim != null and anim.current_animation != "":
 		anim.seek(anim_length(anim.current_animation) * r, true)
@@ -411,11 +422,12 @@ func _process(delta: float) -> void:
 				if seg_index < segments.size():
 					anim.speed_scale = segments[seg_index][1]
 				if seg_index >= segments.size() - 1 and pos >= float(segments[segments.size() - 1][0]) - 0.0001:
+					var end_t: float = float(segments[segments.size() - 1][0])
 					segments.clear()
-					# 段落结束停在末帧，连招间隙不再把 current_animation 放空弹回站立。
+					# 段落结束停在目标帧（避免一帧过冲），连招间隙不把 current_animation 放空。
 					if hold_at_end and anim.current_animation != "":
 						anim.speed_scale = 0.0
-						anim.seek(minf(pos, anim.current_animation_length), true)
+						anim.seek(minf(end_t, anim.current_animation_length), true)
 			# speed_scale 为 0 时 advance 仍安全，姿势保持。
 			if anim.speed_scale != 0.0 or not hold_at_end:
 				anim.advance(delta)

@@ -4,7 +4,7 @@ config_version=5
 
 [application]
 config/name="战斗向微型原型"
-config/description="第三人称近战 Boss 战原型 v0.5（Godot 4）"
+config/description="第三人称近战 Boss 战原型 v0.6（Godot 4）"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
 

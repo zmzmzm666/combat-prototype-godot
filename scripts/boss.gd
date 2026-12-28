@@ -22,6 +22,7 @@ var slow_long: bool = false
 var slow_dir: Vector3 = Vector3.FORWARD
 var slow_hit_done: bool = false
 var slow_pose_held: bool = false
+var slow_arrive_t: float = 0.0
 
 # fast
 var fast_hits: int = 2
@@ -199,6 +200,7 @@ func _start_slow() -> void:
 	timer = slow_windup_total
 	slow_hit_done = false
 	slow_pose_held = false
+	slow_arrive_t = 0.0
 	game.move_banner("慢刀" + ("（延迟）" if slow_long else ""), Color(1.0, 0.45, 0.2))
 
 func _update_slow_windup(delta: float) -> void:
@@ -215,11 +217,19 @@ func _update_slow_windup(delta: float) -> void:
 func _update_slow_dash(delta: float) -> void:
 	var s: Dictionary = ConfigDB.b("slow", {})
 	var sp := float(s.get("dashSpeed", 16))
-	velocity.x = slow_dir.x * sp
-	velocity.z = slow_dir.z * sp
+	var hit_range := float(s.get("hitRange", 2.8))
+	# 命中后不再继续前冲；进距当帧仍按原规则结算，不改 hitRange/伤害。
+	if slow_hit_done:
+		velocity.x = 0.0
+		velocity.z = 0.0
+	else:
+		velocity.x = slow_dir.x * sp
+		velocity.z = slow_dir.z * sp
 	timer -= delta
-	if not slow_hit_done and dist_to_player() <= float(s.get("hitRange", 2.8)):
+	if not slow_hit_done and dist_to_player() <= hit_range:
 		slow_hit_done = true
+		velocity.x = 0.0
+		velocity.z = 0.0
 		var result: String = game.player.receive_boss_attack("slow", float(s.get("damage", 22)) * _damage_mult(), false)
 		Sfx.play("slam")
 		if result == "perfect_dodge":
@@ -235,6 +245,7 @@ func _update_slow_dash(delta: float) -> void:
 		_finish_move_count()
 
 func _start_fast() -> void:
+	fast_swing_driving = false
 	current_move = "fast"
 	state = St.FAST_WINDUP
 	var f: Dictionary = ConfigDB.b("fast", {})
@@ -309,7 +320,7 @@ func _fast_hit() -> void:
 		game.popup("普通防御", Color(0.75, 0.75, 0.85), game.player.global_position)
 	_queue_next_fast_swing()
 
-## 当前一击已经挥出后，安排下一击的挥砍：接触帧对准下一次判定。
+## 当前一击已经挥出后，立刻开始下一击起手：整段间隔拉到接触帧，避免停在上一刀末势。
 func _queue_next_fast_swing() -> void:
 	if fast_index + 1 >= fast_hits:
 		return
@@ -317,21 +328,49 @@ func _queue_next_fast_swing() -> void:
 	var nm := _swing_for(fast_index + 1)
 	var contact := _swing_contact(fast_index + 1)
 	var length: float = view.anim_length(nm)
-	var windup := minf(contact / 1.6, gap * 0.6)
-	# 先回到起手，再在判定前 windup 秒开始挥
-	next_swing_delay = maxf(gap - windup, 0.0)
+	next_swing_delay = -1.0
 	next_swing_name = nm
 	next_swing_contact = contact
-	next_swing_windup = windup
+	next_swing_windup = gap
 	next_swing_len = length
+	# 按经过时间直接摆姿势：抬剑、停住、再挥到接触。
+	# 不用极短的停顿段，避免一帧跨过去后提前挥完，再弹回起手。
+	fast_swing_driving = true
+	fast_swing_elapsed = 0.0
+	fast_swing_gap = maxf(gap, 0.2)
+	_drive_fast_swing()
 
 func _tick_fast_swing(delta: float) -> void:
-	if next_swing_delay < 0.0:
+	if not fast_swing_driving:
 		return
-	next_swing_delay -= delta
-	if next_swing_delay <= 0.0:
-		next_swing_delay = -1.0
-		view.play_timed(next_swing_name, [0.0, next_swing_contact, next_swing_len], [next_swing_windup, maxf(fast_interval - next_swing_windup, 0.1)], 0.06)
+	fast_swing_elapsed += delta
+	_drive_fast_swing()
+
+## 下一刀从当前击结算后开始，到下一次判定时到达接触帧，然后停在接触姿势，不弹回起手。
+func _drive_fast_swing() -> void:
+	if view == null or next_swing_name == "":
+		return
+	var gap := fast_swing_gap
+	var contact := next_swing_contact
+	var raise_pt := minf(contact * 0.55, maxf(contact - 0.04, 0.02))
+	var raise_dur := minf(0.12, gap * 0.22)
+	var swing_dur := minf(0.22, gap * 0.36)
+	var hold_end := maxf(gap - swing_dur, raise_dur)
+	var t := 0.0
+	if fast_swing_elapsed <= raise_dur:
+		t = raise_pt * clampf(fast_swing_elapsed / maxf(raise_dur, 0.01), 0.0, 1.0)
+	elif fast_swing_elapsed <= hold_end:
+		t = raise_pt
+	elif fast_swing_elapsed < gap:
+		var u := (fast_swing_elapsed - hold_end) / maxf(gap - hold_end, 0.01)
+		t = lerpf(raise_pt, contact, clampf(u, 0.0, 1.0))
+	else:
+		t = contact
+	view.scrub(next_swing_name, t)
+
+var fast_swing_driving: bool = false
+var fast_swing_elapsed: float = 0.0
+var fast_swing_gap: float = 0.6
 
 var next_swing_delay: float = -1.0
 var next_swing_name: String = ""
@@ -340,6 +379,7 @@ var next_swing_windup: float = 0.15
 var next_swing_len: float = 0.43
 
 func _end_fast() -> void:
+	fast_swing_driving = false
 	var ok := fast_results.size() == fast_hits
 	for r in fast_results:
 		if r != "perfect_parry" and r != "perfect_dodge":
@@ -554,8 +594,14 @@ func _update_visual() -> void:
 			if key != visual_key:
 				var s: Dictionary = ConfigDB.b("slow", {})
 				var dash := float(s.get("dashTime", 0.45))
-				# 下劈接触更快，后段跟进稍长，加强突进速度感。
-				view.play_timed("Sword_Attack", [0.27, 0.40, 0.85], [dash * 0.16, dash * 0.95], blend_a)
+				var hit_range := float(s.get("hitRange", 2.8))
+				var dash_speed := float(s.get("dashSpeed", 16))
+				# 按下劈接触对齐「到达攻击距离」的时刻；数值表不动。
+				var need := maxf(dist_to_player() - hit_range, 0.0)
+				var arrive_t := clampf(need / maxf(dash_speed, 0.01), dash * 0.12, dash * 0.88)
+				slow_arrive_t = arrive_t
+				# 0.40 时刀还横在身前；真正下劈到位约在 0.52。到达攻击距离时对齐这一帧。
+				view.play_timed("Sword_Attack", [0.27, 0.52, 0.78], [arrive_t, maxf(dash - arrive_t, 0.05)], 0.0)
 			tint = Color(1.0, 0.22, 0.06)
 			strength = 1.0
 		St.SLOW_RECOVER, St.FAST_RECOVER, St.CHARGE_RECOVER:
@@ -572,10 +618,9 @@ func _update_visual() -> void:
 			strength = 1.0
 		St.FAST_COMBO:
 			key = "fast_combo"
-			# 挥砍间隙若 AnimationPlayer 放空，补一个末势，避免看起来像站桩。
-			if view.current() == "" and next_swing_delay > 0.0 and fast_index > 0:
-				var prev_nm: String = _swing_for(fast_index - 1)
-				view.pose_at(prev_nm, maxf(view.anim_length(prev_nm) - 0.02, 0.01), 0.04)
+			# 下一刀在 _queue_next_fast_swing 里立刻起手；这里不再回贴上一刀末势。
+			if fast_swing_driving:
+				_drive_fast_swing()
 			tint = Color(1.0, 0.92, 0.25) if fast_slowed else Color(1.0, 0.85, 0.2)
 			strength = 0.75 if fast_slowed else 0.55
 		St.CHARGE:
@@ -629,8 +674,8 @@ func react_parried() -> void:
 	if state == St.DEAD or state == St.OUTPUT:
 		return
 	if state == St.FAST_COMBO or state == St.FAST_WINDUP:
+		# 只闪白，不 freeze：冻动画会把后续挥砍卡在上一刀末势。
 		view.flash(Color(1.0, 0.95, 0.55), 0.22, 0.85)
-		view.freeze(0.1)
 		return
 	view.play_once("Hit_Chest" if view.has("Hit_Chest") else "Hit_Head", 0.38, 0.04)
 	visual_key = "react"
