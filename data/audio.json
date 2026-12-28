@@ -1,52 +1,70 @@
 {
-  "masterVolumeDb": -6,
+  "masterVolumeDb": -5,
   "startMuted": false,
   "sounds": {
     "attack": {
       "file": "res://assets/audio/attack.wav",
-      "volumeDb": -16,
+      "volumeDb": -10,
       "minInterval": 0.06,
-      "pitchVariation": 0.06
+      "pitchVariation": 0.08
+    },
+    "swing": {
+      "file": "res://assets/audio/swing.wav",
+      "volumeDb": -12,
+      "minInterval": 0.05,
+      "pitchVariation": 0.1
     },
     "hit": {
       "file": "res://assets/audio/hit.wav",
-      "volumeDb": -13,
+      "volumeDb": -8,
       "minInterval": 0.04,
       "pitchVariation": 0.08
     },
     "hurt": {
       "file": "res://assets/audio/player_hurt.wav",
-      "volumeDb": -7,
+      "volumeDb": -6,
       "minInterval": 0.1,
-      "pitchVariation": 0.03
+      "pitchVariation": 0.05
     },
     "slam": {
       "file": "res://assets/audio/boss_slam.wav",
-      "volumeDb": -8,
+      "volumeDb": -5,
       "minInterval": 0.05,
       "pitchVariation": 0.04
     },
     "parry": {
-      "file": "res://assets/audio/upgrade_pick.wav",
-      "volumeDb": -8,
+      "file": "res://assets/audio/parry.wav",
+      "volumeDb": -6,
       "minInterval": 0.05,
-      "pitchVariation": 0
+      "pitchVariation": 0.03
+    },
+    "block": {
+      "file": "res://assets/audio/block.wav",
+      "volumeDb": -10,
+      "minInterval": 0.08,
+      "pitchVariation": 0.04
+    },
+    "dodge": {
+      "file": "res://assets/audio/dodge.wav",
+      "volumeDb": -11,
+      "minInterval": 0.08,
+      "pitchVariation": 0.06
     },
     "mark": {
-      "file": "res://assets/audio/boss_appear.wav",
-      "volumeDb": -12,
+      "file": "res://assets/audio/mark.wav",
+      "volumeDb": -14,
       "minInterval": 0.1,
       "pitchVariation": 0
     },
     "victory": {
       "file": "res://assets/audio/victory.wav",
-      "volumeDb": -6,
+      "volumeDb": -8,
       "minInterval": 0,
       "pitchVariation": 0
     },
     "gameover": {
       "file": "res://assets/audio/gameover.wav",
-      "volumeDb": -6,
+      "volumeDb": -8,
       "minInterval": 0,
       "pitchVariation": 0
     }

@@ -12,3 +12,9 @@ export/web/*.worklet.js
 *.tmp
 *~
 .DS_Store
+
+# 本地导出包，不进仓库
+export/windows/
+export/linux/
+!export/windows/.gitkeep
+!export/linux/.gitkeep

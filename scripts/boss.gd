@@ -598,13 +598,13 @@ func react_hit() -> void:
 	if state == St.CHARGE or state == St.OUTPUT or state == St.DEAD:
 		return
 	if state == St.IDLE or state == St.DECIDE or state == St.REPOSITION or state == St.SLOW_RECOVER or state == St.FAST_RECOVER or state == St.CHARGE_RECOVER:
-		view.play_once("Hit_Chest", 0.3, 0.05)
+		view.play_once("Hit_Chest" if view.has("Hit_Chest") else "Hit_Head", 0.35, 0.05)
 		visual_key = "react"
 
 ## 被精准防御弹开：短促后仰。
 func react_parried() -> void:
 	if state == St.DEAD or state == St.OUTPUT:
 		return
-	view.play_once("Hit_Head", 0.32, 0.04)
+	view.play_once("Hit_Chest" if view.has("Hit_Chest") else "Hit_Head", 0.38, 0.04)
 	visual_key = "react"
 	next_swing_delay = -1.0

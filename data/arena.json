@@ -4,9 +4,10 @@
   "cameraDistance": 5.2,
   "cameraHeight": 2.7,
   "cameraLookHeight": 1.35,
-  "cameraSmooth": 8,
+  "cameraSmooth": 10,
+  "cameraSideSmooth": 4.5,
   "startPlayerBossDistance": 6,
   "marksRequired": 3,
-  "cameraSideOffset": 2.3,
-  "cameraLookSideOffset": 0.9
+  "cameraSideOffset": 1.8,
+  "cameraLookSideOffset": 0.55
 }

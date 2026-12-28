@@ -198,7 +198,7 @@ func _start_attack() -> void:
 	phase_timer = float(c.get("windup", 0.16))
 	combo_queued = false
 	swing_hit = false
-	Sfx.play("attack")
+	Sfx.play("swing")
 
 func _combo() -> Dictionary:
 	var arr: Array = ConfigDB.p("combo", [])
@@ -219,12 +219,14 @@ func _start_dodge() -> void:
 		away.y = 0.0
 		dodge_dir = away.normalized() if away.length() > 0.01 else Vector3.BACK
 	attack_phase = ""
+	Sfx.play("dodge")
 
 func _start_block() -> void:
 	state = St.BLOCK
 	blocking = true
 	attack_phase = ""
 	_try_spend(float(ConfigDB.p("blockStaminaCostOnPress", 4)))
+	Sfx.play("block")
 	if parry_cd <= 0.0 and not exhausted:
 		parry_timer = float(ConfigDB.p("parryWindow", 0.2))
 		parry_cd = float(ConfigDB.p("parryCooldown", 0.55))
@@ -348,7 +350,7 @@ func _update_drink(delta: float) -> void:
 		drink_healed = true
 		potions -= 1
 		hp = minf(max_hp(), hp + float(ConfigDB.p("potionHeal", 40)))
-		Sfx.play("parry")
+		Sfx.play("mark")
 		game.popup("回血", Color(0.5, 1.0, 0.5), global_position)
 	if drink_timer >= float(ConfigDB.p("potionDuration", 0.9)):
 		state = St.MOVE
@@ -567,7 +569,8 @@ func _update_anim() -> void:
 				view.play_timed(dodge_anim, [0.0, length * 0.55, length], [dur * 0.62, dur * 0.38], blend_a)
 		St.BLOCK:
 			if view.current() != "Sword_Block":
-				view.play_once("Sword_Block", 0.16, blend_a)
+				# 拉到举盾姿势附近并略放慢，避免一闪而过。
+				view.play_once("Sword_Block", 0.35, blend_a, 0.18)
 		St.DRINK:
 			if view.current() != "M2M_Consume Item":
 				view.play_timed("M2M_Consume Item", [0.7, 1.7, 2.6], [float(ConfigDB.p("potionDuration", 0.9)) * 0.7, float(ConfigDB.p("potionDuration", 0.9)) * 0.55], blend_a)
@@ -575,8 +578,10 @@ func _update_anim() -> void:
 			if view.current() != "Sword_Dash":
 				view.play_once("Sword_Dash", float(ConfigDB.p("breakDashMaxTime", 0.8)) + 0.15, blend_a, 0.15)
 		St.STUN:
-			if view.current() != "Hit_Chest" and view.current() != "Hit_Head":
-				view.play_once("Hit_Chest" if randf() < 0.5 else "Hit_Head", maxf(stun_timer, 0.25), blend_a)
+			if view.current() != "Hit_Knockback" and view.current() != "Hit_Chest" and view.current() != "Hit_Head":
+				# 受击用站立后仰，不用会把人打倒在地的 Hit_Knockback。
+				var hit_anim := "Hit_Chest" if view.has("Hit_Chest") else "Hit_Head"
+				view.play_once(hit_anim, maxf(stun_timer, 0.28), blend_a)
 		St.DEAD:
 			if view.current() != "Death01":
 				view.play_once("Death01", 1.6, blend)

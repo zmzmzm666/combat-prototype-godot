@@ -10,6 +10,7 @@ var phase: int = Phase.TITLE
 var player: CharacterBody3D
 var boss: CharacterBody3D
 var camera: Camera3D
+var cam_side: Vector3 = Vector3.RIGHT
 
 var marks: int = 0
 var output_window: bool = false
@@ -198,7 +199,15 @@ func _update_camera(delta: float) -> void:
 	var dir := to_boss.normalized()
 	var dist := float(ConfigDB.a("cameraDistance", 6.2))
 	var height := float(ConfigDB.a("cameraHeight", 3.0))
-	var side := dir.cross(Vector3.UP).normalized()
+	# 侧向移动时如果 side 每帧硬切，镜头会左右甩，看起来发糊发飘。先平滑侧向轴。
+	var desired_side := dir.cross(Vector3.UP)
+	if desired_side.length() > 0.001:
+		desired_side = desired_side.normalized()
+		if cam_side.dot(desired_side) < 0.0:
+			desired_side = -desired_side
+		var side_smooth := float(ConfigDB.a("cameraSideSmooth", 4.5))
+		cam_side = cam_side.lerp(desired_side, clampf(side_smooth * delta, 0.0, 1.0)).normalized()
+	var side := cam_side
 	var target := player.global_position - dir * dist + side * float(ConfigDB.a("cameraSideOffset", 1.6)) + Vector3(0, height, 0)
 	var smooth := float(ConfigDB.a("cameraSmooth", 8))
 	camera.global_position = camera.global_position.lerp(target, clampf(smooth * delta, 0.0, 1.0))

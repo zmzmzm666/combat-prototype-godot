@@ -55,13 +55,18 @@ func setup(scene_path: String, scale_factor: float = 1.0, body_tint: Color = Col
 	anim.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	_collect_meshes(model)
 	for m in meshes:
+		# 角色贴得很近：避免 LOD 切换时看起来发糊发虚。
+		m.lod_bias = 128.0
 		for s in range(m.mesh.get_surface_count()):
 			var mat := m.get_active_material(s)
 			if mat != null:
 				mat = mat.duplicate()
-				if body_tint.a > 0.0 and mat is BaseMaterial3D:
+				if mat is BaseMaterial3D:
 					var bm := mat as BaseMaterial3D
-					bm.albedo_color = bm.albedo_color.lerp(Color(body_tint.r, body_tint.g, body_tint.b), body_tint.a)
+					# 侧向移动时无 mipmap 的贴图会闪烁发糊。
+					bm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+					if body_tint.a > 0.0:
+						bm.albedo_color = bm.albedo_color.lerp(Color(body_tint.r, body_tint.g, body_tint.b), body_tint.a)
 				m.set_surface_override_material(s, mat)
 	play("Sword_Idle", 1.0, 0.0)
 	anim.advance(0.0)
@@ -139,7 +144,11 @@ func _retarget_anim(src_anim: Animation, src_sk: Skeleton3D) -> Animation:
 	return out
 
 
-## 由后闪沿前后方向镜像，得到面向不变的前跳闪避。素材库没有 dodge-forward。
+## 由后闪沿前后方向镜像，得到面向不变、保持直立的前跳闪避。素材库没有 dodge-forward。
+## 直接镜像会把 root 旋转翻到相反一侧。前闪播放期间骨盆会补偿，所以过程中仍直立；
+## 但待机等动作不写 root，前闪结束后 root 留在翻转姿态，人物整个上下颠倒。
+## 因此生成时把 root 旋转锁回后闪当时的 root 旋转，再按锁定后的父骨骼重算子骨骼局部变换，
+## 全局姿势仍是前后镜像，结束后也不会把 root 留在翻转状态。
 func _make_forward_dodge(lib: AnimationLibrary) -> void:
 	if not lib.has_animation("M2M_Dodge_back") or skeleton == null:
 		return
@@ -177,11 +186,21 @@ func _make_forward_dodge(lib: AnimationLibrary) -> void:
 			var mb := mirror * g.basis * mirror
 			var mo := mirror * g.origin
 			mirrored.append(Transform3D(mb, mo))
+		# 骨骼按父先子后排列。root 用后闪自己的旋转，避免镜像把 root 翻面后残留到后续动作。
+		var corrected: Array[Transform3D] = []
+		corrected.resize(bones.size())
 		for i in bones:
 			var parent := skeleton.get_bone_parent(i)
 			var local := mirrored[i]
 			if parent >= 0:
-				local = mirrored[parent].affine_inverse() * mirrored[i]
+				local = corrected[parent].affine_inverse() * mirrored[i]
+			if skeleton.get_bone_name(i) == "root":
+				var keep := Transform3D(Basis(skeleton.get_bone_pose_rotation(i)), skeleton.get_bone_pose_position(i))
+				local = keep
+			if parent < 0:
+				corrected[i] = local
+			else:
+				corrected[i] = corrected[parent] * local
 			var q := local.basis.get_rotation_quaternion()
 			out.rotation_track_insert_key(rot_tracks[i], t, q)
 			if pos_tracks.has(i):
@@ -254,8 +273,25 @@ func attach_prop(path: String, bone: String, scale_factor: float = 1.0, offset: 
 	p.transform = offset
 	p.scale = Vector3.ONE * scale_factor
 	att.add_child(p)
-	props[key if key != "" else path] = p
+	var prop_key := key if key != "" else path
+	props[prop_key] = p
+	# GL Compatibility 下，开着方向光阴影时，侧移中横过来的剑会被画成发白、边缘发虚的长条。
+	# 剑改为不受光照和阴影影响，保留原贴图。
+	if prop_key == "sword":
+		_make_unshaded(p)
 	return p
+
+func _make_unshaded(n: Node) -> void:
+	if n is MeshInstance3D:
+		var mi := n as MeshInstance3D
+		for s in range(mi.mesh.get_surface_count()):
+			var mat := mi.get_active_material(s)
+			if mat is BaseMaterial3D:
+				var bm := (mat as BaseMaterial3D).duplicate()
+				bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				mi.set_surface_override_material(s, bm)
+	for c in n.get_children():
+		_make_unshaded(c)
 
 ## 外观调色：把所有表面的 albedo 乘上 mult（可大于 1 提亮），再按 mix 比例混向 tint。只改外观。
 func recolor(mult: Color, tint: Color = Color.WHITE, mix: float = 0.0) -> void:
@@ -327,6 +363,35 @@ func seek_ratio(r: float) -> void:
 	if anim != null and anim.current_animation != "":
 		anim.seek(anim_length(anim.current_animation) * r, true)
 
+
+## Sword_Idle、Jog_Fwd 等 Quaternius 动作不写 spine_01。
+## 前闪由后闪前后镜像生成，会把 spine_01 留在与静止姿势相反的弯曲上；
+## 后续动作不覆盖这根骨头，所以前闪结束后会一直深弯腰。
+## 当前动作没有 spine_01 轨道时，把它恢复成静止姿势。
+var _spine01_tracked: Dictionary = {}
+
+func _restore_untracked_spine() -> void:
+	if skeleton == null or anim == null:
+		return
+	var cur := anim.current_animation
+	if cur == "":
+		return
+	if not _spine01_tracked.has(cur):
+		var tracked := false
+		var a := anim.get_animation(cur)
+		if a != null:
+			for t in range(a.get_track_count()):
+				if str(a.track_get_path(t)).get_slice(":", 1) == "spine_01":
+					tracked = true
+					break
+		_spine01_tracked[cur] = tracked
+	if bool(_spine01_tracked[cur]):
+		return
+	var i := skeleton.find_bone("spine_01")
+	if i < 0:
+		return
+	skeleton.set_bone_pose_rotation(i, skeleton.get_bone_rest(i).basis.get_rotation_quaternion())
+
 func freeze(time: float) -> void:
 	if time <= 0.0:
 		return
@@ -348,6 +413,7 @@ func _process(delta: float) -> void:
 				if seg_index >= segments.size() - 1 and pos >= float(segments[segments.size() - 1][0]) - 0.0001:
 					segments.clear()
 			anim.advance(delta)
+		_restore_untracked_spine()
 	if flash_timer > 0.0:
 		flash_timer -= delta
 		_apply()
