@@ -1,11 +1,12 @@
 {
   "_说明": "竞技场与镜头。",
   "radius": 15,
-  "cameraDistance": 6.8,
-  "cameraHeight": 3.4,
-  "cameraLookHeight": 1.4,
+  "cameraDistance": 5.2,
+  "cameraHeight": 2.7,
+  "cameraLookHeight": 1.35,
   "cameraSmooth": 8,
   "startPlayerBossDistance": 6,
   "marksRequired": 3,
-  "cameraSideOffset": 1.6
+  "cameraSideOffset": 2.3,
+  "cameraLookSideOffset": 0.9
 }

@@ -25,6 +25,7 @@ var swing_hit: bool = false
 
 # dodge
 var dodge_dir: Vector3 = Vector3.BACK
+var dodge_input: Vector2 = Vector2.ZERO
 var dodge_timer: float = 0.0
 var dodge_held_time: float = 0.0
 var sprinting: bool = false
@@ -57,9 +58,19 @@ func setup(g: Node) -> void:
 	potions = int(ConfigDB.p("potionCount", 3))
 	view = ViewScript.new()
 	add_child(view)
-	view.setup("res://assets/models/Knight.glb", 1.0)
-	view.attach_prop("res://assets/models/sword_1handed.gltf", "handslot.r")
-	view.attach_prop("res://assets/models/shield_round.gltf", "handslot.l")
+	view.setup("res://assets/models/outfits/Male_Ranger.gltf", 1.0)
+	# 玩家与 Boss 同为 Ranger 服装：只把玩家服装的 albedo 贴图换成色相偏移后的蓝色副本，皮肤贴图不换。
+	var outfit_tex: Texture2D = load("res://assets/models/outfits/T_Ranger_Player_Blue_BaseColor.png")
+	for m in view.meshes:
+		for s in range(m.mesh.get_surface_count()):
+			var mat: Material = m.get_surface_override_material(s)
+			if mat is BaseMaterial3D and (mat as BaseMaterial3D).albedo_texture != null and (mat as BaseMaterial3D).albedo_texture.resource_path.ends_with("T_Ranger_BaseColor.png"):
+				(mat as BaseMaterial3D).albedo_texture = outfit_tex
+	view.recolor(Color(1.5, 1.5, 1.6))
+	view.attach_prop("res://assets/models/sword_1handed.gltf", "hand_r", float(ConfigDB.f("playerSwordScale", 0.6)), Transform3D(Basis.from_euler(Vector3(deg_to_rad(90), deg_to_rad(90), 0)), Vector3.ZERO), "sword")
+	view.attach_prop("res://assets/models/shield_round.gltf", "hand_l", float(ConfigDB.f("shieldScale", 0.5)), Transform3D.IDENTITY, "shield")
+	view.attach_prop("res://assets/models/mug_full.gltf", "hand_l", 0.6, Transform3D.IDENTITY, "mug")
+	view.set_prop_visible("mug", false)
 	var shape := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = float(ConfigDB.p("radius", 0.45))
@@ -201,7 +212,9 @@ func _start_dodge() -> void:
 	var input := move_input()
 	if input.length() > 0.2:
 		dodge_dir = game.camera_relative(input)
+		dodge_input = input
 	else:
+		dodge_input = Vector2.ZERO
 		var away: Vector3 = global_position - game.boss.global_position
 		away.y = 0.0
 		dodge_dir = away.normalized() if away.length() > 0.01 else Vector3.BACK
@@ -377,6 +390,12 @@ func refill_stamina() -> void:
 ## Boss 命中判定。kind: "slow" 不可防御，"fast" 可防御。
 ## 返回 "perfect_dodge" / "perfect_parry" / "block" / "hit"
 func receive_boss_attack(kind: String, damage: float, from_combo: bool) -> String:
+	var result := _resolve_boss_attack(kind, damage, from_combo)
+	if state != St.DEAD or result != "hit":
+		game.on_player_defense_result(result)
+	return result
+
+func _resolve_boss_attack(kind: String, damage: float, from_combo: bool) -> String:
 	if state == St.DEAD:
 		return "hit"
 	if is_invulnerable():
@@ -385,7 +404,7 @@ func receive_boss_attack(kind: String, damage: float, from_combo: bool) -> Strin
 	var facing_ok := _facing_attacker()
 	if state == St.BLOCK and facing_ok and kind != "slow":
 		if parry_timer > 0.0:
-			view.flash(Color(1.0, 0.95, 0.4), 0.18)
+			view.flash(Color(1.0, 0.95, 0.4), 0.18, 0.7)
 			Sfx.play("parry")
 			return "perfect_parry"
 		stamina -= float(ConfigDB.p("blockHitStaminaCost", 16))
@@ -461,43 +480,106 @@ func _clamp_arena() -> void:
 		global_position.x = flat.x
 		global_position.z = flat.y
 
+var anim_attack_index: int = -1
+var dodge_visual_yaw: float = 0.0
+
+
+func _local_flat(dir: Vector3) -> Vector3:
+	var local := global_transform.basis.inverse() * dir
+	local.y = 0.0
+	return local
+
+## 锁定朝向时，按相对 Boss 的移动方向选前后左右步。
+func _locked_locomotion() -> String:
+	# 按玩家输入选方向，避免越肩镜头偏航后把左移判成后退。
+	var input := move_input()
+	if input.length() < 0.15:
+		var local := _local_flat(Vector3(velocity.x, 0.0, velocity.z))
+		if absf(local.x) > absf(local.z) + 0.15:
+			return "M2M_Strafe_left" if local.x < 0.0 else "M2M_Strafe_right"
+		if local.z > 0.15:
+			return "M2M_Walk_Backwards"
+		return "Jog_Fwd"
+	if absf(input.x) > absf(input.y):
+		return "M2M_Strafe_left" if input.x < 0.0 else "M2M_Strafe_right"
+	if input.y > 0.0:
+		return "M2M_Walk_Backwards"
+	return "Jog_Fwd"
+
+func _dodge_anim() -> String:
+	# 无输入向后闪。有输入时按输入方向选左右前后侧跳。
+	if dodge_input.length() < 0.2:
+		return "M2M_Dodge_back"
+	if absf(dodge_input.x) > absf(dodge_input.y):
+		return "M2M_Dodge_left" if dodge_input.x < 0.0 else "M2M_Dodge_right"
+	if dodge_input.y > 0.0:
+		return "M2M_Dodge_back"
+	return "Dodge_Forward"
+
+func _combo_anim(i: int) -> String:
+	var names := ["Sword_Regular_A", "Sword_Regular_B", "Sword_Regular_C"]
+	return names[clampi(i, 0, 2)]
+
+## 每段挥砍的接触帧（动画内秒），由手部速度峰值测得。
+func _combo_contact(i: int) -> float:
+	var ts := [0.25, 0.27, 0.65]
+	return ts[clampi(i, 0, 2)]
+
 func _update_anim() -> void:
 	if view == null:
 		return
+	var blend := float(ConfigDB.f("animBlend", 0.16))
+	var blend_a := float(ConfigDB.f("animBlendAction", 0.07))
+	# 锁定 Boss：闪避不再把外观转到闪避方向，改用前后左右侧跳，保持面向 Boss。
+	dodge_visual_yaw = lerp_angle(dodge_visual_yaw, 0.0, 0.35)
+	view.rotation.y = dodge_visual_yaw
+	view.set_prop_visible("mug", state == St.DRINK)
+	if state != St.ATTACK:
+		anim_attack_index = -1
 	match state:
 		St.MOVE:
 			var sp := Vector2(velocity.x, velocity.z).length()
-			if sp > 5.5:
-				view.play("Running_A")
+			if exhausted and sp <= 0.3:
+				view.play("M2M_Tired Hunched", 1.0, blend)
+			elif sp > 5.5:
+				view.play("Sprint", 1.05, blend)
 			elif sp > 0.3:
-				view.play("Walking_A")
+				var loco := _locked_locomotion()
+				view.play(loco, clampf(sp / 3.4, 0.85, 1.35), blend)
 			else:
-				view.play("Idle")
+				view.play("Sword_Idle", 1.0, blend)
 		St.ATTACK:
 			var c := _combo()
-			var total := float(c.get("windup", 0.16)) + float(c.get("active", 0.1)) + float(c.get("recover", 0.26))
-			if attack_phase == "windup" and view.anim != null and view.anim.current_animation != str(c.get("anim", "")):
-				view.play_once(str(c.get("anim", "1H_Melee_Attack_Chop")), total)
-			elif view.anim != null and not view.anim.is_playing() and attack_phase == "windup":
-				view.play_once(str(c.get("anim", "1H_Melee_Attack_Chop")), total)
+			if anim_attack_index != combo_index or (attack_phase == "windup" and view.current() != _combo_anim(combo_index)):
+				anim_attack_index = combo_index
+				var nm := _combo_anim(combo_index)
+				var contact := _combo_contact(combo_index)
+				var length: float = view.anim_length(nm)
+				var w := float(c.get("windup", 0.16))
+				var rest := float(c.get("active", 0.1)) + float(c.get("recover", 0.26))
+				# 起手到接触帧对应前摇；接触帧到收招对应判定+后摇
+				view.play_timed(nm, [0.0, contact, length], [w, rest], blend_a)
 		St.DODGE, St.DODGE_RECOVER:
-			view.play(_dodge_anim(), 1.3)
+			var dodge_anim := _dodge_anim()
+			if view.current() != dodge_anim:
+				var dur := float(ConfigDB.p("dodgeDuration", 0.42)) + float(ConfigDB.p("dodgeRecovery", 0.12))
+				var length: float = view.anim_length(dodge_anim)
+				view.play_timed(dodge_anim, [0.0, length * 0.55, length], [dur * 0.62, dur * 0.38], blend_a)
 		St.BLOCK:
-			view.play("Blocking")
+			if view.current() != "Sword_Block":
+				view.play_once("Sword_Block", 0.16, blend_a)
 		St.DRINK:
-			view.play("Use_Item")
+			if view.current() != "M2M_Consume Item":
+				view.play_timed("M2M_Consume Item", [0.7, 1.7, 2.6], [float(ConfigDB.p("potionDuration", 0.9)) * 0.7, float(ConfigDB.p("potionDuration", 0.9)) * 0.55], blend_a)
 		St.BREAK:
-			view.play("Running_A", 1.6)
+			if view.current() != "Sword_Dash":
+				view.play_once("Sword_Dash", float(ConfigDB.p("breakDashMaxTime", 0.8)) + 0.15, blend_a, 0.15)
 		St.STUN:
-			view.play("Hit_A", 1.4)
+			if view.current() != "Hit_Chest" and view.current() != "Hit_Head":
+				view.play_once("Hit_Chest" if randf() < 0.5 else "Hit_Head", maxf(stun_timer, 0.25), blend_a)
 		St.DEAD:
-			view.play("Death_A")
-
-func _dodge_anim() -> String:
-	var local := global_transform.basis.inverse() * dodge_dir
-	if absf(local.x) > absf(local.z):
-		return "Dodge_Right" if local.x > 0.0 else "Dodge_Left"
-	return "Dodge_Backward" if local.z > 0.0 else "Dodge_Forward"
+			if view.current() != "Death01":
+				view.play_once("Death01", 1.6, blend)
 
 func is_attack_windup() -> bool:
 	return state == St.ATTACK and attack_phase == "windup"

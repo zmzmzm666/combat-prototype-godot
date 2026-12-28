@@ -1,4 +1,4 @@
-# 战斗向微型原型 v0.1（Godot）
+# 战斗向微型原型 v0.3（Godot）
 
 第三人称 3D 近战 Boss 战原型，用来验证「读招应对 → 攒印记 → 破防技 → 输出窗口」的核心循环。
 
@@ -30,3 +30,9 @@
 
     godot --headless --path . --script res://scripts/tools/verify_loop.gd
     xvfb-run -a godot --path . --resolution 1280x720 --script res://scripts/tools/capture_shots.gd
+
+## 版本
+
+- v0.3：接入 Mesh2Motion（CC0）动作并重定向到现有骨架。锁定 Boss 时，玩家和 Boss 的横移、后退改用对应方向动作；闪避改为前后左右侧跳，不再用翻滚。喝药改为能看出举杯的动作，破防技改为持剑突进。Boss 慢刀改为过顶蓄势后下劈，蓄力改为明显的蓄力姿势，后撤改为面向玩家后退，输出窗口改为跪地虚弱。角色换成 Quaternius Modular Character Outfits 的 Ranger 服装（CC0），Boss 体型更大。HUD 改为 Boss 血条和打断条在上方居中，玩家生命、精力、药水和印记在左下角，状态条变细，操作提示移到右下角。玩法规则、数值和按键未改。
+- v0.2：换写实比例角色与动作库，补打击感反馈，调整越肩镜头。
+- v0.1：第三人称 Boss 战核心循环。

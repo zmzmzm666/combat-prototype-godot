@@ -5,6 +5,7 @@ var player: Dictionary = {}
 var boss: Dictionary = {}
 var arena: Dictionary = {}
 var audio: Dictionary = {}
+var feedback: Dictionary = {}
 
 func _ready() -> void:
 	reload()
@@ -15,6 +16,7 @@ func reload() -> void:
 	boss = _load_json("res://data/boss.json")
 	arena = _load_json("res://data/arena.json")
 	audio = _load_json("res://data/audio.json")
+	feedback = _load_json("res://data/feedback.json")
 
 func _load_json(path: String) -> Dictionary:
 	var f := FileAccess.open(path, FileAccess.READ)
@@ -35,6 +37,15 @@ func b(key: String, fallback: Variant = null) -> Variant:
 
 func a(key: String, fallback: Variant = null) -> Variant:
 	return arena.get(key, fallback)
+
+func f(key: String, fallback: Variant = null) -> Variant:
+	return feedback.get(key, fallback)
+
+func fcol(key: String, fallback: Color) -> Color:
+	var v = feedback.get(key, null)
+	if v is Array and v.size() >= 3:
+		return Color(float(v[0]), float(v[1]), float(v[2]))
+	return fallback
 
 func _add_action(name: String, events: Array) -> void:
 	if not InputMap.has_action(name):

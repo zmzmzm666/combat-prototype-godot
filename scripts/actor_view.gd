@@ -1,32 +1,208 @@
 extends Node3D
-## 角色外观：加载 KayKit glb，挂武器，播放动画。缺失的表现用简单的位移/颜色补。
+## 角色外观：Quaternius Universal Base Characters（写实比例，65 骨人形骨架）
+## + Universal Animation Library 1/2 的动作。负责动画混合、按段落变速播放、命中停顿、提示色与闪光。
+
+const LIBS := [
+	"res://assets/models/quaternius/UAL1_Standard.glb",
+	"res://assets/models/quaternius/UAL2_Standard.glb",
+]
 
 var anim: AnimationPlayer
 var model: Node3D
 var skeleton: Skeleton3D
 var meshes: Array[MeshInstance3D] = []
-var base_materials: Array[Material] = []
 var tint: Color = Color(1, 1, 1, 0)
 var flash_timer: float = 0.0
+var flash_duration: float = 0.12
 var flash_color: Color = Color.WHITE
-var prop: Node3D
+var flash_energy: float = 1.2
+var props: Dictionary = {}
 
-func setup(scene_path: String, scale_factor: float = 1.0) -> void:
+# 分段变速：[[动画结束时间, 播放速度], ...]
+var segments: Array = []
+var seg_index: int = 0
+var hold_at_end: bool = true
+
+# 命中停顿（只停动画，不影响逻辑时间）
+var freeze_left: float = 0.0
+var frozen: bool = false
+
+var tint_strength_scale: float = 0.55
+var tint_albedo_mix: float = 0.38
+
+func setup(scene_path: String, scale_factor: float = 1.0, body_tint: Color = Color(1, 1, 1, 0)) -> void:
 	var packed: PackedScene = load(scene_path)
 	model = packed.instantiate()
 	model.scale = Vector3.ONE * scale_factor
-	# KayKit 模型自身朝向 +Z，而角色逻辑朝向是 -Z；只转外观，不改判定用的朝向。
+	# 模型自身朝向 +Z，而角色逻辑朝向是 -Z；只转外观，不改判定用的朝向。
 	model.rotation.y = PI
 	add_child(model)
-	anim = _find_anim(model)
 	skeleton = _find_skeleton(model)
+	anim = AnimationPlayer.new()
+	anim.name = "Anim"
+	model.add_child(anim)
+	var lib := AnimationLibrary.new()
+	for lp in LIBS:
+		var src: Node = load(lp).instantiate()
+		var sap := _find_anim(src)
+		for n in sap.get_animation_list():
+			if not lib.has_animation(n):
+				lib.add_animation(n, sap.get_animation(n).duplicate())
+		src.free()
+	_add_mesh2motion(lib)
+	_make_forward_dodge(lib)
+	anim.add_animation_library("", lib)
+	anim.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	_collect_meshes(model)
 	for m in meshes:
-		var mat := m.get_active_material(0)
-		if mat != null:
-			mat = mat.duplicate()
-			m.set_surface_override_material(0, mat)
-		base_materials.append(mat)
+		for s in range(m.mesh.get_surface_count()):
+			var mat := m.get_active_material(s)
+			if mat != null:
+				mat = mat.duplicate()
+				if body_tint.a > 0.0 and mat is BaseMaterial3D:
+					var bm := mat as BaseMaterial3D
+					bm.albedo_color = bm.albedo_color.lerp(Color(body_tint.r, body_tint.g, body_tint.b), body_tint.a)
+				m.set_surface_override_material(s, mat)
+	play("Sword_Idle", 1.0, 0.0)
+	anim.advance(0.0)
+
+
+const M2M_DIR := "res://assets/anim/mesh2motion"
+const M2M_LOOP := ["Strafe_left", "Strafe_right", "Walk_Backwards", "Kneeling Tired", "Tired Hunched", "Idle Hurt", "Fighting Idle", "Idle_Sword", "Weapon_Block"]
+
+## Mesh2Motion（CC0）与当前角色同名骨架，但静止姿势略有差别，且 head 为小写。
+## 旋转按「相对源静止姿势的变化」套到目标静止姿势上；位移只保留骨盆，并按静止高度比例缩放。
+## 其余骨骼位移丢掉，避免把源骨架的骨长写到目标上。
+func _add_mesh2motion(lib: AnimationLibrary) -> void:
+	var dir := DirAccess.open(M2M_DIR)
+	if dir == null or skeleton == null:
+		return
+	for f in dir.get_files():
+		if not f.ends_with(".glb"):
+			continue
+		var src: Node = load(M2M_DIR + "/" + f).instantiate()
+		var sap := _find_anim(src)
+		var ssk := _find_skeleton(src)
+		if sap == null or ssk == null:
+			src.free()
+			continue
+		for n in sap.get_animation_list():
+			var baked := _retarget_anim(sap.get_animation(n), ssk)
+			if n in M2M_LOOP:
+				baked.loop_mode = Animation.LOOP_LINEAR
+			var key := "M2M_" + str(n)
+			if not lib.has_animation(key):
+				lib.add_animation(key, baked)
+		src.free()
+
+func _retarget_anim(src_anim: Animation, src_sk: Skeleton3D) -> Animation:
+	var out := Animation.new()
+	out.length = src_anim.length
+	out.loop_mode = src_anim.loop_mode
+	var src_pelvis := src_sk.find_bone("pelvis")
+	var dst_pelvis := skeleton.find_bone("pelvis")
+	var scale := 1.0
+	if src_pelvis >= 0 and dst_pelvis >= 0:
+		var sh := src_sk.get_bone_rest(src_pelvis).origin.length()
+		var dh := skeleton.get_bone_rest(dst_pelvis).origin.length()
+		if sh > 0.001:
+			scale = dh / sh
+	for t in range(src_anim.get_track_count()):
+		var path := str(src_anim.track_get_path(t))
+		var bone := path.get_slice(":", 1)
+		if bone == "head":
+			bone = "Head"
+		if bone == "head_leaf":
+			continue
+		var dst_i := skeleton.find_bone(bone)
+		var src_i := src_sk.find_bone("head" if bone == "Head" else bone)
+		if dst_i < 0 or src_i < 0:
+			continue
+		var typ := src_anim.track_get_type(t)
+		if typ == Animation.TYPE_ROTATION_3D:
+			var nt := out.add_track(Animation.TYPE_ROTATION_3D)
+			out.track_set_path(nt, NodePath("Armature/Skeleton3D:" + bone))
+			var src_rest := src_sk.get_bone_rest(src_i).basis.get_rotation_quaternion()
+			var dst_rest := skeleton.get_bone_rest(dst_i).basis.get_rotation_quaternion()
+			var corr := dst_rest * src_rest.inverse()
+			for k in range(src_anim.track_get_key_count(t)):
+				var q: Quaternion = src_anim.track_get_key_value(t, k)
+				out.rotation_track_insert_key(nt, src_anim.track_get_key_time(t, k), (corr * q).normalized())
+		elif typ == Animation.TYPE_POSITION_3D and bone == "pelvis":
+			var nt2 := out.add_track(Animation.TYPE_POSITION_3D)
+			out.track_set_path(nt2, NodePath("Armature/Skeleton3D:pelvis"))
+			var src_rest_p := src_sk.get_bone_rest(src_i).origin
+			var dst_rest_p := skeleton.get_bone_rest(dst_i).origin
+			for k in range(src_anim.track_get_key_count(t)):
+				var pv: Vector3 = src_anim.track_get_key_value(t, k)
+				out.position_track_insert_key(nt2, src_anim.track_get_key_time(t, k), dst_rest_p + (pv - src_rest_p) * scale)
+	return out
+
+
+## 由后闪沿前后方向镜像，得到面向不变的前跳闪避。素材库没有 dodge-forward。
+func _make_forward_dodge(lib: AnimationLibrary) -> void:
+	if not lib.has_animation("M2M_Dodge_back") or skeleton == null:
+		return
+	var src: Animation = lib.get_animation("M2M_Dodge_back")
+	var out := Animation.new()
+	out.length = src.length
+	var bones: Array[int] = []
+	for i in range(skeleton.get_bone_count()):
+		bones.append(i)
+	var rot_tracks := {}
+	var pos_tracks := {}
+	for i in bones:
+		var bn := skeleton.get_bone_name(i)
+		var rt := out.add_track(Animation.TYPE_ROTATION_3D)
+		out.track_set_path(rt, NodePath("Armature/Skeleton3D:" + bn))
+		rot_tracks[i] = rt
+		if bn == "pelvis":
+			var pt := out.add_track(Animation.TYPE_POSITION_3D)
+			out.track_set_path(pt, NodePath("Armature/Skeleton3D:" + bn))
+			pos_tracks[i] = pt
+	var mirror := Basis(Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, -1))
+	var fps := 30.0
+	var steps := int(ceil(src.length * fps))
+	var saved := []
+	for i in range(skeleton.get_bone_count()):
+		saved.append([skeleton.get_bone_pose_position(i), skeleton.get_bone_pose_rotation(i), skeleton.get_bone_pose_scale(i)])
+	for s in range(steps + 1):
+		var t := minf(float(s) / fps, src.length)
+		_apply_anim_pose(src, t)
+		var globals: Array[Transform3D] = []
+		for i in bones:
+			globals.append(skeleton.get_bone_global_pose(i))
+		var mirrored: Array[Transform3D] = []
+		for g in globals:
+			var mb := mirror * g.basis * mirror
+			var mo := mirror * g.origin
+			mirrored.append(Transform3D(mb, mo))
+		for i in bones:
+			var parent := skeleton.get_bone_parent(i)
+			var local := mirrored[i]
+			if parent >= 0:
+				local = mirrored[parent].affine_inverse() * mirrored[i]
+			var q := local.basis.get_rotation_quaternion()
+			out.rotation_track_insert_key(rot_tracks[i], t, q)
+			if pos_tracks.has(i):
+				out.position_track_insert_key(pos_tracks[i], t, local.origin)
+	for i in range(skeleton.get_bone_count()):
+		skeleton.set_bone_pose_position(i, saved[i][0])
+		skeleton.set_bone_pose_rotation(i, saved[i][1])
+		skeleton.set_bone_pose_scale(i, saved[i][2])
+	if not lib.has_animation("Dodge_Forward"):
+		lib.add_animation("Dodge_Forward", out)
+
+func _apply_anim_pose(a: Animation, t: float) -> void:
+	for tr in range(a.get_track_count()):
+		var bone := str(a.track_get_path(tr)).get_slice(":", 1)
+		var i := skeleton.find_bone(bone)
+		if i < 0:
+			continue
+		if a.track_get_type(tr) == Animation.TYPE_ROTATION_3D:
+			skeleton.set_bone_pose_rotation(i, a.rotation_track_interpolate(tr, t))
+		elif a.track_get_type(tr) == Animation.TYPE_POSITION_3D:
+			skeleton.set_bone_pose_position(i, a.position_track_interpolate(tr, t))
 
 func _find_anim(n: Node) -> AnimationPlayer:
 	if n is AnimationPlayer:
@@ -52,38 +228,129 @@ func _collect_meshes(n: Node) -> void:
 	for c in n.get_children():
 		_collect_meshes(c)
 
-func attach_prop(path: String, bone: String, scale_factor: float = 1.0) -> void:
+func has(name: String) -> bool:
+	return anim != null and anim.has_animation(name)
+
+func anim_length(name: String) -> float:
+	if not has(name):
+		return 0.0
+	return anim.get_animation(name).length
+
+func current() -> String:
+	return anim.current_animation if anim != null else ""
+
+func is_playing() -> bool:
+	return anim != null and anim.is_playing()
+
+## 把道具挂到骨骼上。offset 在骨骼局部空间。
+func attach_prop(path: String, bone: String, scale_factor: float = 1.0, offset: Transform3D = Transform3D.IDENTITY, key: String = "") -> Node3D:
 	if skeleton == null:
-		return
+		return null
 	var att := BoneAttachment3D.new()
 	skeleton.add_child(att)
 	att.bone_name = bone
 	var packed: PackedScene = load(path)
-	prop = packed.instantiate()
-	prop.scale = Vector3.ONE * scale_factor
-	att.add_child(prop)
+	var p: Node3D = packed.instantiate()
+	p.transform = offset
+	p.scale = Vector3.ONE * scale_factor
+	att.add_child(p)
+	props[key if key != "" else path] = p
+	return p
 
-func play(name: String, speed: float = 1.0, blend: float = 0.12) -> void:
-	if anim == null or not anim.has_animation(name):
+## 外观调色：把所有表面的 albedo 乘上 mult（可大于 1 提亮），再按 mix 比例混向 tint。只改外观。
+func recolor(mult: Color, tint: Color = Color.WHITE, mix: float = 0.0) -> void:
+	for m in meshes:
+		for s in range(m.mesh.get_surface_count()):
+			var mat := m.get_surface_override_material(s)
+			if mat is BaseMaterial3D:
+				var bm := mat as BaseMaterial3D
+				var c := bm.albedo_color
+				c = Color(c.r * mult.r, c.g * mult.g, c.b * mult.b, c.a)
+				if mix > 0.0:
+					c = c.lerp(Color(tint.r, tint.g, tint.b, c.a), mix)
+				bm.albedo_color = c
+
+func set_prop_visible(key: String, v: bool) -> void:
+	if props.has(key):
+		(props[key] as Node3D).visible = v
+
+## 循环动作（待机、走、跑）。同一动作正在播时不重播。
+func play(name: String, speed: float = 1.0, blend: float = 0.18) -> void:
+	if not has(name):
 		return
-	if anim.current_animation == name and anim.is_playing():
+	if anim.current_animation == name and anim.is_playing() and segments.is_empty():
 		anim.speed_scale = speed
 		return
+	segments.clear()
 	anim.speed_scale = speed
 	anim.play(name, blend)
 
-func play_once(name: String, duration: float = -1.0, blend: float = 0.08) -> void:
-	if anim == null or not anim.has_animation(name):
+## 一次性动作，整段拉伸/压缩到 duration 秒。
+func play_once(name: String, duration: float = -1.0, blend: float = 0.1, from: float = 0.0) -> void:
+	if not has(name):
 		return
+	var length := anim.get_animation(name).length
 	var speed := 1.0
 	if duration > 0.0:
-		speed = anim.get_animation(name).length / duration
+		speed = maxf(length - from, 0.01) / duration
+	segments.clear()
 	anim.speed_scale = speed
 	anim.play(name, blend)
+	if from > 0.0:
+		anim.seek(from, true)
 
-func pause_anim() -> void:
+## 分段播放：pts 为动画时间点，durs 为相邻两点之间希望占用的实际秒数。
+## 例：pts=[0, 接触帧, 结尾]，durs=[前摇时长, 判定+后摇时长]，让挥砍接触帧正好落在判定开始。
+func play_timed(name: String, pts: Array, durs: Array, blend: float = 0.08) -> void:
+	if not has(name):
+		return
+	segments.clear()
+	for i in range(durs.size()):
+		var span: float = float(pts[i + 1]) - float(pts[i])
+		var d: float = maxf(float(durs[i]), 0.01)
+		segments.append([float(pts[i + 1]), maxf(span, 0.0) / d])
+	seg_index = 0
+	anim.play(name, blend)
+	anim.seek(float(pts[0]), true)
+	anim.speed_scale = segments[0][1] if not segments.is_empty() else 1.0
+
+## 停在某个姿势（用于前摇蓄势）。
+func pose_at(name: String, time: float, blend: float = 0.12) -> void:
+	if not has(name):
+		return
+	segments.clear()
+	anim.play(name, blend)
+	anim.seek(time, true)
+	anim.speed_scale = 0.0
+
+func seek_ratio(r: float) -> void:
+	if anim != null and anim.current_animation != "":
+		anim.seek(anim_length(anim.current_animation) * r, true)
+
+func freeze(time: float) -> void:
+	if time <= 0.0:
+		return
+	freeze_left = maxf(freeze_left, time)
+
+func _process(delta: float) -> void:
 	if anim != null:
-		anim.pause()
+		if freeze_left > 0.0:
+			freeze_left -= delta
+			frozen = true
+		else:
+			frozen = false
+			if not segments.is_empty():
+				var pos := anim.current_animation_position
+				while seg_index < segments.size() - 1 and pos >= float(segments[seg_index][0]) - 0.0001:
+					seg_index += 1
+				if seg_index < segments.size():
+					anim.speed_scale = segments[seg_index][1]
+				if seg_index >= segments.size() - 1 and pos >= float(segments[segments.size() - 1][0]) - 0.0001:
+					segments.clear()
+			anim.advance(delta)
+	if flash_timer > 0.0:
+		flash_timer -= delta
+		_apply()
 
 func set_tint(color: Color, strength: float) -> void:
 	tint = Color(color.r, color.g, color.b, strength)
@@ -93,31 +360,28 @@ func clear_tint() -> void:
 	tint.a = 0.0
 	_apply()
 
-func flash(color: Color, time: float = 0.12) -> void:
+func flash(color: Color, time: float = 0.12, energy: float = 1.2) -> void:
 	flash_color = color
 	flash_timer = time
+	flash_duration = maxf(time, 0.01)
+	flash_energy = energy
 	_apply()
 
-func _process(delta: float) -> void:
-	if flash_timer > 0.0:
-		flash_timer -= delta
-		if flash_timer <= 0.0:
-			_apply()
-
 func _apply() -> void:
-	for i in range(meshes.size()):
-		var mat := meshes[i].get_surface_override_material(0)
-		if mat == null or not (mat is BaseMaterial3D):
-			continue
-		var bm := mat as BaseMaterial3D
-		if flash_timer > 0.0:
-			bm.emission_enabled = true
-			bm.emission = flash_color
-			bm.emission_energy_multiplier = 1.2
-		elif tint.a > 0.0:
-			# 提示色只轻轻叠在材质上，保留明暗和姿势可读性。
-			bm.emission_enabled = true
-			bm.emission = Color(tint.r, tint.g, tint.b)
-			bm.emission_energy_multiplier = tint.a * 0.22
-		else:
-			bm.emission_enabled = false
+	for m in meshes:
+		for s in range(m.mesh.get_surface_count()):
+			var mat := m.get_surface_override_material(s)
+			if mat == null or not (mat is BaseMaterial3D):
+				continue
+			var bm := mat as BaseMaterial3D
+			if flash_timer > 0.0:
+				bm.emission_enabled = true
+				bm.emission = flash_color
+				bm.emission_energy_multiplier = flash_energy * clampf(flash_timer / flash_duration, 0.25, 1.0)
+			elif tint.a > 0.0:
+				# 提示色：叠一层颜色并轻微发光，保留明暗与姿势轮廓。
+				bm.emission_enabled = true
+				bm.emission = Color(tint.r, tint.g, tint.b)
+				bm.emission_energy_multiplier = tint.a * tint_strength_scale
+			else:
+				bm.emission_enabled = false

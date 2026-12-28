@@ -43,8 +43,11 @@ func setup(g: Node) -> void:
 	hp = float(ConfigDB.b("maxHp", 1500))
 	view = ViewScript.new()
 	add_child(view)
-	view.setup("res://assets/models/Skeleton_Warrior.glb", float(ConfigDB.b("scale", 1.7)))
-	view.attach_prop("res://assets/models/sword_1handed.gltf", "handslot.r", 1.3)
+	var bt: Array = ConfigDB.f("bossBodyTint", [0.32, 0.30, 0.36, 0.55])
+	view.setup("res://assets/models/outfits/Female_Ranger.gltf", float(ConfigDB.f("bossScale", 1.25)), Color(float(bt[0]), float(bt[1]), float(bt[2]), float(bt[3])))
+	# 保留 Ranger 深绿兜帽，但整体提亮，避免在暗背景里轮廓发黑。
+	view.recolor(Color(2.2, 2.3, 2.1))
+	view.attach_prop("res://assets/models/sword_1handed.gltf", "hand_r", float(ConfigDB.f("bossSwordScale", 0.8)), Transform3D(Basis.from_euler(Vector3(deg_to_rad(90), deg_to_rad(90), 0)), Vector3.ZERO), "sword")
 	var shape := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = float(ConfigDB.b("radius", 0.8))
@@ -258,6 +261,7 @@ func _update_fast_windup(delta: float) -> void:
 
 func _update_fast(delta: float) -> void:
 	var f: Dictionary = ConfigDB.b("fast", {})
+	_tick_fast_swing(delta)
 	timer -= delta
 	if timer > 0.0:
 		return
@@ -275,12 +279,13 @@ func _update_fast(delta: float) -> void:
 
 func _fast_hit() -> void:
 	var f: Dictionary = ConfigDB.b("fast", {})
-	view.play_once("1H_Melee_Attack_Slice_Horizontal" if fast_index % 2 == 0 else "1H_Melee_Attack_Slice_Diagonal", 0.35)
+	_queue_next_fast_swing()
 	if dist_to_player() > float(f.get("hitRange", 3.0)):
 		# 闪避会把玩家带出范围：只要闪避时机正确，仍算完美闪避
 		if game.player.dodge_evaded_recently():
 			fast_results.append("perfect_dodge")
 			game.popup("完美闪避", Color(0.6, 0.9, 1.0), game.player.global_position)
+			game.on_player_defense_result("perfect_dodge")
 			return
 		fast_results.append("miss")
 		game.popup("落空", Color(0.8, 0.8, 0.8), game.player.global_position)
@@ -298,6 +303,36 @@ func _fast_hit() -> void:
 		game.popup("完美闪避", Color(0.6, 0.9, 1.0), game.player.global_position)
 	elif result == "block":
 		game.popup("普通防御", Color(0.75, 0.75, 0.85), game.player.global_position)
+
+## 当前一击已经挥出后，安排下一击的挥砍：接触帧对准下一次判定。
+func _queue_next_fast_swing() -> void:
+	if fast_index + 1 >= fast_hits:
+		return
+	var gap := fast_interval
+	var nm := _swing_for(fast_index + 1)
+	var contact := _swing_contact(fast_index + 1)
+	var length: float = view.anim_length(nm)
+	var windup := minf(contact / 1.6, gap * 0.6)
+	# 先回到起手，再在判定前 windup 秒开始挥
+	next_swing_delay = maxf(gap - windup, 0.0)
+	next_swing_name = nm
+	next_swing_contact = contact
+	next_swing_windup = windup
+	next_swing_len = length
+
+func _tick_fast_swing(delta: float) -> void:
+	if next_swing_delay < 0.0:
+		return
+	next_swing_delay -= delta
+	if next_swing_delay <= 0.0:
+		next_swing_delay = -1.0
+		view.play_timed(next_swing_name, [0.0, next_swing_contact, next_swing_len], [next_swing_windup, maxf(fast_interval - next_swing_windup, 0.1)], 0.06)
+
+var next_swing_delay: float = -1.0
+var next_swing_name: String = ""
+var next_swing_contact: float = 0.25
+var next_swing_windup: float = 0.15
+var next_swing_len: float = 0.43
 
 func _end_fast() -> void:
 	var ok := fast_results.size() == fast_hits
@@ -453,53 +488,123 @@ func _clamp_arena() -> void:
 		global_position.x = flat.x
 		global_position.z = flat.y
 
+var visual_key: String = ""
+var telegraph_time: float = 0.0
+
+
+func _locked_locomotion() -> String:
+	var local := global_transform.basis.inverse() * Vector3(velocity.x, 0.0, velocity.z)
+	local.y = 0.0
+	if absf(local.x) > absf(local.z) + 0.15:
+		return "M2M_Strafe_left" if local.x < 0.0 else "M2M_Strafe_right"
+	if local.z > 0.15:
+		return "M2M_Walk_Backwards"
+	return "Jog_Fwd"
+
+func _swing_for(i: int) -> String:
+	return "Sword_Regular_A" if i % 2 == 0 else "Sword_Regular_B"
+
+func _swing_contact(i: int) -> float:
+	return 0.25 if i % 2 == 0 else 0.27
+
+## 只在进入新状态时切换动作，避免每帧重播打断混合。
 func _update_visual() -> void:
 	if view == null:
 		return
+	var blend := float(ConfigDB.f("animBlend", 0.16))
+	var blend_a := float(ConfigDB.f("animBlendAction", 0.07))
 	var tint := Color(1, 1, 1)
 	var strength := 0.0
+	var key := ""
 	match state:
 		St.IDLE, St.DECIDE, St.REPOSITION:
 			var sp := Vector2(velocity.x, velocity.z).length()
-			view.play("Walking_A" if sp > 0.3 else "Idle_Combat")
+			var loco := _locked_locomotion() if sp > 0.3 else "Sword_Idle"
+			key = loco
+			if key != visual_key:
+				view.play(loco, 1.05 if loco != "Sword_Idle" else 1.0, blend)
 		St.SLOW_WINDUP:
-			view.play("2H_Melee_Attack_Chop", 0.35 if not slow_long else 0.22)
-			tint = Color(1.0, 0.25, 0.1) if slow_long else Color(1.0, 0.5, 0.15)
-			strength = 0.9
+			key = "slow_windup"
+			if key != visual_key:
+				# 慢刀：举剑过顶的长前摇，延迟版抬手更慢、停在最高点更久（沿用 v0.2 的 Sword_Attack 段落）
+				view.play_timed("Sword_Attack", [0.0, 0.27], [slow_windup_total * (0.85 if not slow_long else 0.6)], blend)
+			tint = Color(1.0, 0.22, 0.08) if slow_long else Color(1.0, 0.48, 0.12)
+			strength = 1.0
 		St.SLOW_DASH:
-			view.play("Running_A", 1.8)
+			key = "slow_dash"
+			if key != visual_key:
+				var s: Dictionary = ConfigDB.b("slow", {})
+				var dash := float(s.get("dashTime", 0.45))
+				# 从举剑姿势下劈，接触帧（约 0.40 秒）落在突进前段
+				# 从举剑姿势下劈，接触帧（约 0.40 秒）落在突进前段
+				view.play_timed("Sword_Attack", [0.27, 0.40, 0.85], [dash * 0.3, dash * 0.9], blend_a)
 			tint = Color(1.0, 0.3, 0.1)
-			strength = 0.7
+			strength = 0.8
 		St.SLOW_RECOVER, St.FAST_RECOVER, St.CHARGE_RECOVER:
-			view.play("Idle_Combat")
+			key = "recover"
+			if key != visual_key:
+				view.play("Sword_Idle", 1.0, blend)
 		St.FAST_WINDUP:
-			view.play("1H_Melee_Attack_Slice_Horizontal", 0.5)
-			tint = Color(1.0, 0.9, 0.15)
-			strength = 0.9
+			key = "fast_windup"
+			if key != visual_key:
+				var fw := timer
+				# 快刀前摇：先侧身举剑，末段开始挥出，接触帧对准第一下判定
+				view.play_timed("Sword_Regular_A", [0.0, 0.12, 0.25], [maxf(fw - 0.12, 0.05), 0.12], blend_a)
+			tint = Color(1.0, 0.88, 0.12)
+			strength = 1.0
 		St.FAST_COMBO:
+			key = "fast_combo"
 			tint = Color(1.0, 0.85, 0.2)
-			strength = 0.45
+			strength = 0.55
 		St.CHARGE:
-			view.play("Spellcasting", 1.0)
-			tint = Color(0.65, 0.3, 1.0)
+			key = "charge"
+			if key != visual_key:
+				view.play("M2M_Power Up", 1.0, blend)
+			tint = Color(0.62, 0.28, 1.0)
 			strength = 1.0
 		St.RETREAT:
-			view.play("Dodge_Backward", 1.0)
-			tint = Color(0.3, 0.9, 0.9)
-			strength = 0.8
+			key = "retreat"
+			if key != visual_key:
+				view.play("M2M_Walk_Backwards", 1.35, blend)
+			tint = Color(0.25, 0.9, 0.9)
+			strength = 0.9
 		St.OUTPUT:
-			view.play("Hit_B", 0.6)
-			tint = Color(0.45, 0.7, 1.0)
-			strength = 0.7
+			key = "output"
+			if key != visual_key:
+				view.play("M2M_Kneeling Tired", 1.0, blend)
+			tint = Color(0.4, 0.68, 1.0)
+			strength = 0.8
 		St.DEAD:
-			view.play("Death_A")
+			key = "dead"
+			if key != visual_key:
+				view.play_once("Death01", 1.8, blend)
+	visual_key = key
 	if is_berserk() and state != St.DEAD and state != St.OUTPUT:
-		tint = Color(1.0, 0.1, 0.1)
-		strength = maxf(strength, 0.55)
+		tint = tint.lerp(Color(1.0, 0.08, 0.06), 0.55) if strength > 0.0 else Color(1.0, 0.1, 0.1)
+		strength = maxf(strength, 0.6)
 	if strength > 0.0:
-		view.set_tint(tint, strength)
+		var pulse := float(ConfigDB.f("telegraphPulse", 0.25))
+		telegraph_time += get_physics_process_delta_time()
+		var k := float(ConfigDB.f("telegraphStrength", 0.85)) * strength * (1.0 + pulse * sin(telegraph_time * 14.0))
+		view.set_tint(tint, k)
 	else:
 		view.clear_tint()
 
 func state_name() -> String:
 	return St.keys()[state]
+
+## 被玩家打中时的受击反应（只改表现）。蓄力、输出窗口、死亡时不打断当前姿势。
+func react_hit() -> void:
+	if state == St.CHARGE or state == St.OUTPUT or state == St.DEAD:
+		return
+	if state == St.IDLE or state == St.DECIDE or state == St.REPOSITION or state == St.SLOW_RECOVER or state == St.FAST_RECOVER or state == St.CHARGE_RECOVER:
+		view.play_once("Hit_Chest", 0.3, 0.05)
+		visual_key = "react"
+
+## 被精准防御弹开：短促后仰。
+func react_parried() -> void:
+	if state == St.DEAD or state == St.OUTPUT:
+		return
+	view.play_once("Hit_Head", 0.32, 0.04)
+	visual_key = "react"
+	next_swing_delay = -1.0

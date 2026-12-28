@@ -203,7 +203,9 @@ func _update_camera(delta: float) -> void:
 	var smooth := float(ConfigDB.a("cameraSmooth", 8))
 	camera.global_position = camera.global_position.lerp(target, clampf(smooth * delta, 0.0, 1.0))
 	var look := boss.global_position.lerp(player.global_position, 0.25) + Vector3(0, float(ConfigDB.a("cameraLookHeight", 1.4)), 0)
+	look += side * float(ConfigDB.a("cameraLookSideOffset", 0.9))
 	camera.look_at(look, Vector3.UP)
+	_apply_shake(delta, side)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("mute"):
@@ -293,6 +295,7 @@ func player_swing_hits(damage: float, reach: float, arc_deg: float) -> void:
 		boss.add_interrupt(float(c.get("interruptPerHit", 15)))
 		popup("打断 +%d" % int(c.get("interruptPerHit", 15)), Color(0.8, 0.6, 1.0), boss.global_position + Vector3(0, 3.0, 0))
 		Sfx.play("hit")
+		_impact_feedback("interrupt")
 		return
 	boss.take_damage(damage)
 	if output_window:
@@ -301,6 +304,7 @@ func player_swing_hits(damage: float, reach: float, arc_deg: float) -> void:
 		damage_normal += damage
 	Sfx.play("hit")
 	popup("-%d" % int(round(damage)), Color(1, 1, 1) if not output_window else Color(1.0, 0.8, 0.3), boss.global_position + Vector3(0, 3.0, 0))
+	_impact_feedback("window" if output_window else "hit")
 
 func on_break_started() -> void:
 	banner("破防技！", Color(1.0, 0.8, 0.25))
@@ -310,6 +314,10 @@ func on_break_arrived() -> void:
 		return
 	boss.interrupt_by_break()
 	player.refill_stamina()
+	hitstop(float(ConfigDB.f("hitstopBreak", 0.16)))
+	shake(float(ConfigDB.f("shakeBreak", 0.35)))
+	spawn_flash(_contact_point(player, boss), ConfigDB.fcol("colorWindowHit", Color(1, 0.75, 0.25)), 1.8)
+	spawn_sparks(_contact_point(player, boss), ConfigDB.fcol("colorWindowHit", Color(1, 0.75, 0.25)), 2.0)
 	output_window = true
 	output_timer = float(ConfigDB.b("outputWindow", {}).get("duration", 6.0))
 	Sfx.play("slam")
@@ -337,6 +345,188 @@ func on_boss_dead() -> void:
 	end_label.text = "胜利\n用时 %d 秒，输出窗口伤害占比 %d%%\n按 Enter / 手柄 A 重新开始" % [int(fight_time), pct]
 	Sfx.play("victory")
 
+
+# ---------- 打击感（只影响表现，不改变判定时间） ----------
+
+var shake_amp: float = 0.0
+var shake_time: float = 0.0
+
+func _contact_point(a: Node3D, b: Node3D) -> Vector3:
+	var mid: Vector3 = a.global_position.lerp(b.global_position, 0.55)
+	mid.y = 1.25
+	return mid
+
+func hitstop(time: float) -> void:
+	if time <= 0.0:
+		return
+	if player != null and player.view != null:
+		player.view.freeze(time)
+	if boss != null and boss.view != null:
+		boss.view.freeze(time)
+
+func shake(amount: float) -> void:
+	shake_amp = maxf(shake_amp, amount)
+
+func _apply_shake(delta: float, side: Vector3) -> void:
+	if shake_amp <= 0.001:
+		return
+	shake_time += delta
+	var freq := float(ConfigDB.f("shakeFrequency", 38.0))
+	var off := side * sin(shake_time * freq) * shake_amp + Vector3.UP * cos(shake_time * freq * 1.3) * shake_amp * 0.6
+	camera.global_position += off
+	shake_amp = move_toward(shake_amp, 0.0, float(ConfigDB.f("shakeDecay", 9.0)) * shake_amp * delta + 0.05 * delta)
+
+func _unshaded(color: Color, alpha: float = 1.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = Color(color.r, color.g, color.b, alpha)
+	if alpha < 1.0:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.emission_enabled = true
+	m.emission = color
+	m.emission_energy_multiplier = 2.0
+	return m
+
+func spawn_sparks(pos: Vector3, color: Color, scale_mult: float = 1.0) -> void:
+	var p := CPUParticles3D.new()
+	p.emitting = false
+	p.one_shot = true
+	p.amount = int(ConfigDB.f("sparkCount", 14))
+	p.lifetime = float(ConfigDB.f("sparkLifetime", 0.28))
+	p.explosiveness = 1.0
+	p.direction = Vector3.UP
+	p.spread = 180.0
+	p.initial_velocity_min = float(ConfigDB.f("sparkSpeed", 5.5)) * 0.5 * scale_mult
+	p.initial_velocity_max = float(ConfigDB.f("sparkSpeed", 5.5)) * scale_mult
+	p.gravity = Vector3(0, -9.0, 0)
+	p.damping_min = 2.0
+	p.damping_max = 4.0
+	var mesh := BoxMesh.new()
+	var sz := float(ConfigDB.f("sparkSize", 0.07)) * scale_mult
+	mesh.size = Vector3(sz, sz, sz * 2.2)
+	mesh.material = _unshaded(color)
+	p.mesh = mesh
+	add_child(p)
+	p.global_position = pos
+	p.emitting = true
+	get_tree().create_timer(p.lifetime + 0.2).timeout.connect(p.queue_free)
+
+func spawn_flash(pos: Vector3, color: Color, scale_mult: float = 1.0) -> void:
+	var mi := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	var sz := float(ConfigDB.f("flashSize", 0.55)) * scale_mult
+	sph.radius = sz * 0.5
+	sph.height = sz
+	mi.mesh = sph
+	var mat := _unshaded(color, 0.85)
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	mi.global_position = pos
+	mi.scale = Vector3.ONE * 0.4
+	var t := float(ConfigDB.f("flashTime", 0.10))
+	var tw := create_tween()
+	tw.tween_property(mi, "scale", Vector3.ONE * 1.3, t)
+	tw.parallel().tween_property(mat, "albedo_color:a", 0.0, t)
+	tw.tween_callback(mi.queue_free)
+
+func spawn_ring(pos: Vector3, color: Color, size: float, time: float) -> void:
+	var mi := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = size * 0.42
+	torus.outer_radius = size * 0.5
+	mi.mesh = torus
+	var mat := _unshaded(color, 0.9)
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	mi.global_position = pos
+	mi.scale = Vector3.ONE * 0.3
+	var tw := create_tween()
+	tw.tween_property(mi, "scale", Vector3.ONE * 1.2, time)
+	tw.parallel().tween_property(mat, "albedo_color:a", 0.0, time)
+	tw.tween_callback(mi.queue_free)
+
+func _impact_feedback(kind: String) -> void:
+	var pos := _contact_point(player, boss)
+	match kind:
+		"window":
+			hitstop(float(ConfigDB.f("hitstopWindowHit", 0.09)))
+			shake(float(ConfigDB.f("shakeWindowHit", 0.16)))
+			spawn_sparks(pos, ConfigDB.fcol("colorWindowHit", Color(1, 0.75, 0.25)), 1.4)
+			spawn_flash(pos, ConfigDB.fcol("colorWindowHit", Color(1, 0.75, 0.25)), 1.3)
+			boss.react_hit()
+		"interrupt":
+			hitstop(float(ConfigDB.f("hitstopInterruptHit", 0.05)))
+			shake(float(ConfigDB.f("shakeHit", 0.10)) * 0.7)
+			spawn_sparks(pos, Color(0.8, 0.6, 1.0), 0.9)
+			spawn_flash(pos, Color(0.8, 0.6, 1.0), 0.8)
+		_:
+			hitstop(float(ConfigDB.f("hitstopPlayerHit", 0.07)))
+			shake(float(ConfigDB.f("shakeHit", 0.10)))
+			spawn_sparks(pos, ConfigDB.fcol("colorHit", Color(1, 0.92, 0.65)))
+			spawn_flash(pos, ConfigDB.fcol("colorHit", Color(1, 0.92, 0.65)))
+			boss.react_hit()
+
+## 玩家应对 Boss 攻击的结果反馈。result 同 player.receive_boss_attack 的返回值。
+func on_player_defense_result(result: String) -> void:
+	var pos := _contact_point(boss, player)
+	pos.y = 1.2
+	match result:
+		"perfect_parry":
+			hitstop(float(ConfigDB.f("hitstopParry", 0.13)))
+			shake(float(ConfigDB.f("shakeParry", 0.14)))
+			var c := ConfigDB.fcol("colorParry", Color(1, 0.85, 0.25))
+			spawn_sparks(pos, c, 1.6)
+			spawn_flash(pos, Color(1, 1, 0.85), 1.2)
+			spawn_ring(pos, c, float(ConfigDB.f("parryRingSize", 1.3)), float(ConfigDB.f("parryRingTime", 0.28)))
+			boss.react_parried()
+		"block":
+			hitstop(float(ConfigDB.f("hitstopBlock", 0.05)))
+			shake(float(ConfigDB.f("shakeBlock", 0.05)))
+			spawn_sparks(pos, ConfigDB.fcol("colorBlock", Color(0.7, 0.75, 0.9)), 0.7)
+		"perfect_dodge":
+			shake(float(ConfigDB.f("shakePerfectDodge", 0.04)))
+			var c := ConfigDB.fcol("colorPerfectDodge", Color(0.45, 0.8, 1.0))
+			player.view.flash(c, 0.22, 1.4)
+			spawn_ring(player.global_position + Vector3(0, 0.08, 0), c, 1.6, 0.3)
+			spawn_dodge_ghost(c)
+		"hit":
+			hitstop(float(ConfigDB.f("hitstopPlayerHurt", 0.08)))
+			shake(float(ConfigDB.f("shakePlayerHurt", 0.22)))
+			var c := ConfigDB.fcol("colorPlayerHurt", Color(1, 0.3, 0.25))
+			spawn_flash(pos, c, 1.0)
+			spawn_sparks(pos, c, 0.9)
+
+## 完美闪避残影：在闪避起点留下一个淡蓝色半透明人形轮廓，原地淡出。
+func spawn_dodge_ghost(color: Color) -> void:
+	var life := float(ConfigDB.f("dodgeGhostTime", 0.32))
+	var ghost := Node3D.new()
+	add_child(ghost)
+	ghost.global_transform = player.global_transform
+	var mat := _unshaded(color, 0.32)
+	var body := MeshInstance3D.new()
+	var cap := CapsuleMesh.new()
+	cap.radius = 0.28
+	cap.height = 1.5
+	body.mesh = cap
+	body.material_override = mat
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.position = Vector3(0, 0.85, 0)
+	ghost.add_child(body)
+	var head := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.16
+	sph.height = 0.32
+	head.mesh = sph
+	head.material_override = mat
+	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	head.position = Vector3(0, 1.68, 0)
+	ghost.add_child(head)
+	var tw := create_tween()
+	tw.tween_property(mat, "albedo_color:a", 0.0, life)
+	tw.tween_callback(ghost.queue_free)
+
 # ---------- 表现 ----------
 
 func popup(text: String, color: Color, pos: Vector3) -> void:
@@ -358,7 +548,7 @@ func popup(text: String, color: Color, pos: Vector3) -> void:
 	tw.tween_callback(l.queue_free)
 
 func _move_label_height() -> float:
-	return 2.15 * float(ConfigDB.b("scale", 1.7)) + 1.15
+	return 2.05 * float(ConfigDB.f("bossScale", 1.45)) + 0.35
 
 func move_banner(text: String, color: Color) -> void:
 	if move_label == null:
@@ -401,6 +591,12 @@ func _label(text: String, size: int, color: Color = Color.WHITE) -> Label:
 	l.add_theme_constant_override("outline_size", 4)
 	return l
 
+
+func _lock_bar_size(b: Control, size: Vector2) -> void:
+	b.custom_minimum_size = size
+	b.offset_right = b.offset_left + size.x
+	b.offset_bottom = b.offset_top + size.y
+
 func _bar(size: Vector2, color: Color) -> ProgressBar:
 	var b := ProgressBar.new()
 	b.custom_minimum_size = size
@@ -408,11 +604,19 @@ func _bar(size: Vector2, color: Color) -> ProgressBar:
 	b.show_percentage = false
 	b.max_value = 100
 	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(0.08, 0.08, 0.1, 0.75)
+	bg.bg_color = Color(0.04, 0.04, 0.06, 0.82)
+	bg.border_color = Color(0.02, 0.02, 0.03, 0.9)
+	bg.set_border_width_all(1)
 	var fg := StyleBoxFlat.new()
 	fg.bg_color = color
+	bg.set_content_margin_all(0)
+	fg.set_content_margin_all(0)
 	b.add_theme_stylebox_override("background", bg)
 	b.add_theme_stylebox_override("fill", fg)
+	# ProgressBar 默认会按字体高度撑开，细条必须把字体高度压掉。
+	b.add_theme_font_size_override("font_size", 1)
+	b.custom_minimum_size = size
+	b.size = size
 	return b
 
 func _build_ui() -> void:
@@ -424,79 +628,112 @@ func _build_ui() -> void:
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.add_child(hud)
 
-	var hp_name := _label("生命", 18)
-	hp_name.position = Vector2(24, 18)
-	hud.add_child(hp_name)
-	hp_bar = _bar(Vector2(320, 22), Color(0.8, 0.2, 0.22))
-	hp_bar.position = Vector2(80, 20)
-	hud.add_child(hp_bar)
-
-	var st_name := _label("精力", 18)
-	st_name.position = Vector2(24, 48)
-	hud.add_child(st_name)
-	st_bar = _bar(Vector2(260, 16), Color(0.35, 0.8, 0.35))
-	st_bar.position = Vector2(80, 50)
-	hud.add_child(st_bar)
-
-	exhausted_label = _label("力竭", 18, Color(1.0, 0.4, 0.3))
-	exhausted_label.position = Vector2(350, 46)
-	exhausted_label.visible = false
-	hud.add_child(exhausted_label)
-
-	potion_label = _label("药水 ×3", 18)
-	potion_label.position = Vector2(24, 76)
-	hud.add_child(potion_label)
-
-	var mark_name := _label("印记", 18)
-	mark_name.position = Vector2(24, 106)
-	hud.add_child(mark_name)
-	for i in range(3):
-		var r := ColorRect.new()
-		r.size = Vector2(26, 26)
-		r.position = Vector2(80 + i * 34, 104)
-		r.color = Color(0.15, 0.15, 0.18, 0.85)
-		hud.add_child(r)
-		mark_rects.append(r)
-
-	break_label = _label("破防技就绪（F / Y）", 18, Color(1.0, 0.85, 0.3))
-	break_label.position = Vector2(190, 106)
-	break_label.visible = false
-	hud.add_child(break_label)
-
-	boss_bar = _bar(Vector2(520, 20), Color(0.65, 0.2, 0.55))
-	boss_bar.position = Vector2(700, 22)
-	hud.add_child(boss_bar)
-	var boss_name := _label("Boss", 18)
-	boss_name.position = Vector2(648, 18)
+	# Boss：屏幕上方居中，细血条；打断条紧贴其下。
+	var boss_name := _label("Boss", 14, Color(0.92, 0.9, 0.88))
+	boss_name.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	# 标签放在血条左侧，右边缘与血条左端留 10px 间距，避免压住血条。
+	boss_name.position = Vector2(-286, 13)
+	boss_name.size = Vector2(46, 20)
+	boss_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hud.add_child(boss_name)
+	boss_bar = _bar(Vector2(460, 8), Color(0.72, 0.18, 0.22))
+	boss_bar.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	boss_bar.position = Vector2(-230, 20)
+	hud.add_child(boss_bar)
 
-	status_label = _label("", 20, Color(1.0, 0.35, 0.3))
-	status_label.position = Vector2(700, 48)
-	hud.add_child(status_label)
-
-	interrupt_label = _label("打断条", 16, Color(0.85, 0.7, 1.0))
-	interrupt_label.position = Vector2(700, 76)
+	interrupt_label = _label("打断", 12, Color(0.86, 0.74, 1.0))
+	interrupt_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	# 与 Boss 标签同样的对齐方式：贴在打断条左侧，留同样间距。
+	interrupt_label.position = Vector2(-206, 29)
+	interrupt_label.size = Vector2(46, 16)
+	interrupt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hud.add_child(interrupt_label)
-	interrupt_bar = _bar(Vector2(240, 14), Color(0.7, 0.45, 1.0))
-	interrupt_bar.position = Vector2(760, 80)
+	interrupt_bar = _bar(Vector2(300, 4), Color(0.68, 0.42, 0.95))
+	interrupt_bar.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	interrupt_bar.position = Vector2(-150, 36)
 	hud.add_child(interrupt_bar)
 
-	window_label = _label("", 22, Color(1.0, 0.8, 0.3))
-	window_label.position = Vector2(700, 104)
+	status_label = _label("", 14, Color(1.0, 0.38, 0.32))
+	status_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	status_label.position = Vector2(238, 14)
+	status_label.size = Vector2(160, 20)
+	hud.add_child(status_label)
+
+	window_label = _label("", 16, Color(1.0, 0.82, 0.38))
+	window_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	window_label.position = Vector2(-160, 46)
+	window_label.size = Vector2(320, 22)
+	window_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud.add_child(window_label)
 
-	banner_label = _label("", 36)
+	banner_label = _label("", 28)
 	banner_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	banner_label.position = Vector2(-280, 52)
-	banner_label.size = Vector2(560, 48)
+	banner_label.position = Vector2(-280, 74)
+	banner_label.size = Vector2(560, 40)
 	banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	banner_label.visible = false
 	hud.add_child(banner_label)
 
-	hint_label = _label("WASD 移动 · 左键 攻击 · 右键 防御 · 空格 闪避/按住疾奔 · F 破防技 · R 喝药 · M 静音", 15, Color(0.9, 0.9, 0.9))
-	hint_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	hint_label.position = Vector2(24, -36)
+	# 玩家：左下角细状态条。
+	var hp_name := _label("生命", 13, Color(0.92, 0.9, 0.88))
+	hp_name.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	hp_name.position = Vector2(28, -86)
+	hud.add_child(hp_name)
+	hp_bar = _bar(Vector2(210, 8), Color(0.78, 0.2, 0.22))
+	hp_bar.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	hp_bar.position = Vector2(68, -82)
+	hud.add_child(hp_bar)
+
+	var st_name := _label("精力", 13, Color(0.92, 0.9, 0.88))
+	st_name.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	st_name.position = Vector2(28, -68)
+	hud.add_child(st_name)
+	st_bar = _bar(Vector2(168, 6), Color(0.38, 0.78, 0.4))
+	st_bar.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	st_bar.position = Vector2(68, -64)
+	hud.add_child(st_bar)
+
+	exhausted_label = _label("力竭", 13, Color(1.0, 0.42, 0.32))
+	exhausted_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	exhausted_label.position = Vector2(244, -70)
+	exhausted_label.visible = false
+	hud.add_child(exhausted_label)
+
+	potion_label = _label("药水 ×3", 13)
+	potion_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	potion_label.position = Vector2(28, -46)
+	hud.add_child(potion_label)
+
+	var mark_name := _label("印记", 13)
+	mark_name.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	mark_name.position = Vector2(108, -46)
+	hud.add_child(mark_name)
+	for i in range(3):
+		var r := ColorRect.new()
+		r.size = Vector2(12, 12)
+		r.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+		r.position = Vector2(146 + i * 18, -42)
+		r.color = Color(0.12, 0.12, 0.15, 0.88)
+		hud.add_child(r)
+		mark_rects.append(r)
+
+	break_label = _label("破防技就绪（F / Y）", 13, Color(1.0, 0.85, 0.35))
+	break_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	break_label.position = Vector2(206, -48)
+	break_label.visible = false
+	hud.add_child(break_label)
+
+	hint_label = _label("WASD 移动 · 左键 攻击 · 右键 防御 · 空格 闪避/按住疾奔\nF 破防技 · R 喝药 · M 静音", 13, Color(0.92, 0.92, 0.92, 0.62))
+	hint_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	hint_label.position = Vector2(-560, -58)
+	hint_label.size = Vector2(536, 42)
+	hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hud.add_child(hint_label)
+
+	_lock_bar_size(boss_bar, Vector2(460, 8))
+	_lock_bar_size(interrupt_bar, Vector2(300, 4))
+	_lock_bar_size(hp_bar, Vector2(210, 8))
+	_lock_bar_size(st_bar, Vector2(168, 6))
 
 	# 开始界面
 	title_panel = Control.new()
@@ -506,11 +743,27 @@ func _build_ui() -> void:
 	dim.color = Color(0.05, 0.05, 0.07, 0.72)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	title_panel.add_child(dim)
-	var title := _label("战斗向微型原型 v0.1", 44)
+	var title := _label("战斗向微型原型 v0.3", 44)
 	title.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	title.position = Vector2(-230, 70)
 	title_panel.add_child(title)
-	var controls := _label("看清 Boss 的出招信号，用对应方式应对，攒满 3 个印记后释放破防技，进入输出窗口。\n\n操作\n移动：WASD / 左摇杆\n轻攻击（三段连招）：鼠标左键 / RB\n防御（按下瞬间为精准防御，按住为普通防御）：鼠标右键 / LB\n闪避（按住接疾奔）：空格 / B\n破防技：F / Y\n喝药：R / X\n\n招式提示\n橙色：慢刀，不能防御，只能完美闪避\n黄色：快刀，连续精准防御或连续闪避\n紫色：蓄力，冲上去连续攻击打断\n青色：Boss 主动后撤，随后蓄力\n\n按 Enter / 空格 / 手柄 A 开始", 20)
+	var controls := _label("看清 Boss 的出招信号，用对应方式应对，攒满 3 个印记后释放破防技，进入输出窗口。
+
+操作
+移动：WASD / 左摇杆
+轻攻击（三段连招）：鼠标左键 / RB
+防御（按下瞬间为精准防御，按住为普通防御）：鼠标右键 / LB
+闪避（按住接疾奔）：空格 / B
+破防技：F / Y
+喝药：R / X
+
+招式提示
+橙色：慢刀，不能防御，只能完美闪避
+黄色：快刀，连续精准防御或连续闪避
+紫色：蓄力，冲上去连续攻击打断
+青色：Boss 主动后撤，随后蓄力
+
+按 Enter / 空格 / 手柄 A 开始", 20)
 	controls.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	controls.position = Vector2(-420, 140)
 	title_panel.add_child(controls)

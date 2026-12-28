@@ -2,21 +2,11 @@ extends SceneTree
 ## 截取实际游戏画面。需要有显示环境：
 ## xvfb-run -a godot --path . --script res://scripts/tools/capture_shots.gd
 
-var out_dir: String
+const OUT := "/workspace/combat-prototype/shots"
 var game: Node
 
-func _output_dir() -> String:
-	var configured := OS.get_environment("CAPTURE_SHOTS_DIR").strip_edges()
-	if not configured.is_empty():
-		return configured
-	return "shots"
-
 func _initialize() -> void:
-	out_dir = _output_dir()
-	if out_dir.is_absolute_path():
-		DirAccess.make_dir_recursive_absolute(out_dir)
-	else:
-		DirAccess.make_dir_recursive(out_dir)
+	DirAccess.make_dir_recursive_absolute(OUT)
 	call_deferred("_run")
 
 func frames(n: int) -> void:
@@ -37,7 +27,7 @@ func shot(name: String) -> void:
 	await process_frame
 	await RenderingServer.frame_post_draw
 	var img := root.get_texture().get_image()
-	img.save_png(out_dir.path_join(name))
+	img.save_png(OUT + "/" + name)
 	print("saved ", name)
 
 func place(dist: float) -> void:
