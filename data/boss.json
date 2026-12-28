@@ -1,0 +1,54 @@
+{
+  "_说明": "Boss 数值与招式。距离区间：近 < closeDistance，远 > farDistance，中间为中距离。",
+  "maxHp": 1500,
+  "radius": 0.8,
+  "scale": 1.7,
+  "moveSpeed": 3.2,
+  "turnSpeed": 8,
+  "closeDistance": 3.6,
+  "farDistance": 7.5,
+  "preferredDistance": 5.2,
+  "decisionDelay": 0.9,
+  "berserkDamageMultiplier": 1.6,
+  "berserkSpeedMultiplier": 1.15,
+  "berserkMoves": 2,
+  "repositionTime": 0.8,
+  "repositionDistance": 5.4,
+  "closeLingerTime": 3.5,
+  "closeLingerRetreatChance": 0.6,
+  "noRepeatLastMove": true,
+  "slow": {
+    "windup": 1.25,
+    "windupLong": 1.9,
+    "longVariantChance": 0.35,
+    "dashSpeed": 16,
+    "dashTime": 0.45,
+    "hitRange": 2.8,
+    "damage": 22,
+    "recover": 0.9
+  },
+  "fast": {
+    "windup": 0.55,
+    "hitInterval": 0.62,
+    "slowedHitInterval": 0.95,
+    "hitRange": 6.2,
+    "damage": 9,
+    "recover": 0.8,
+    "threeHitChance": 0.5,
+    "lungeSpeed": 5
+  },
+  "charge": {
+    "duration": 5,
+    "interruptMax": 100,
+    "interruptPerHit": 15,
+    "recover": 0.8,
+    "failRecover": 0.6
+  },
+  "outputWindow": {
+    "duration": 6
+  },
+  "retreat": {
+    "time": 0.9,
+    "speed": 7
+  }
+}
