@@ -41,6 +41,13 @@ var hint_label: Label
 var break_label: Label
 var window_label: Label
 var exhausted_label: Label
+var dodge_bar: ProgressBar
+var dodge_bar_label: Label
+var dist_ring_root: Node3D
+var dist_ring_close: MeshInstance3D
+var dist_ring_far: MeshInstance3D
+var dist_label_close: Label3D
+var dist_label_far: Label3D
 
 func _ready() -> void:
 	_build_world()
@@ -97,18 +104,19 @@ func _build_world() -> void:
 	floor_body.add_child(floor_shape)
 	add_child(floor_body)
 
-	# 地面圆环，帮助判断距离
-	for ring_r in [3.6, 7.5]:
-		var ring := MeshInstance3D.new()
-		var torus := TorusMesh.new()
-		torus.inner_radius = ring_r - 0.06
-		torus.outer_radius = ring_r + 0.06
-		ring.mesh = torus
-		var rm := StandardMaterial3D.new()
-		rm.albedo_color = Color(0.55, 0.55, 0.58)
-		ring.material_override = rm
-		ring.position.y = 0.02
-		add_child(ring)
+	# 以 Boss 为圆心的距离分界环（近 closeDistance / 远 farDistance），随 Boss 移动。
+	dist_ring_root = Node3D.new()
+	dist_ring_root.name = "DistanceRings"
+	add_child(dist_ring_root)
+	dist_ring_close = _make_distance_ring(float(ConfigDB.b("closeDistance", 3.6)), Color(1.0, 0.55, 0.18, 0.85))
+	dist_ring_far = _make_distance_ring(float(ConfigDB.b("farDistance", 7.5)), Color(0.35, 0.7, 1.0, 0.8))
+	dist_ring_root.add_child(dist_ring_close)
+	dist_ring_root.add_child(dist_ring_far)
+	dist_label_close = _make_ring_label("近", Color(1.0, 0.7, 0.3))
+	dist_label_far = _make_ring_label("远", Color(0.55, 0.85, 1.0))
+	dist_ring_root.add_child(dist_label_close)
+	dist_ring_root.add_child(dist_label_far)
+	_place_ring_labels()
 
 	# 围墙
 	var segments := 32
@@ -147,6 +155,47 @@ func _build_world() -> void:
 	add_child(camera)
 	_update_camera(1.0)
 
+
+func _make_distance_ring(radius: float, color: Color) -> MeshInstance3D:
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = maxf(radius - 0.1, 0.05)
+	torus.outer_radius = radius + 0.1
+	ring.mesh = torus
+	var rm := StandardMaterial3D.new()
+	rm.albedo_color = color
+	rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rm.roughness = 1.0
+	ring.material_override = rm
+	ring.position.y = 0.04
+	return ring
+
+func _make_ring_label(text: String, color: Color) -> Label3D:
+	var lb := Label3D.new()
+	lb.text = text
+	lb.font_size = 48
+	lb.modulate = color
+	lb.outline_modulate = Color(0, 0, 0, 0.7)
+	lb.outline_size = 6
+	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lb.position.y = 0.12
+	return lb
+
+func _place_ring_labels() -> void:
+	if dist_label_close == null or dist_label_far == null:
+		return
+	var close_r := float(ConfigDB.b("closeDistance", 3.6))
+	var far_r := float(ConfigDB.b("farDistance", 7.5))
+	# 标签贴在环外侧一点，方便读。
+	dist_label_close.position = Vector3(close_r + 0.35, 0.12, 0.0)
+	dist_label_far.position = Vector3(far_r + 0.35, 0.12, 0.0)
+
+func _update_distance_rings() -> void:
+	if dist_ring_root == null or boss == null:
+		return
+	dist_ring_root.global_position = Vector3(boss.global_position.x, 0.0, boss.global_position.z)
+
 func _reset_positions() -> void:
 	var d := float(ConfigDB.a("startPlayerBossDistance", 6))
 	boss.global_position = Vector3(0, 0, -d * 0.5)
@@ -168,6 +217,7 @@ func camera_relative(input: Vector2) -> Vector3:
 
 func _process(delta: float) -> void:
 	_update_camera(delta)
+	_update_distance_rings()
 	if banner_timer > 0.0:
 		banner_timer -= delta
 		if banner_timer <= 0.0:
@@ -708,6 +758,18 @@ func _build_ui() -> void:
 	exhausted_label.visible = false
 	hud.add_child(exhausted_label)
 
+	# 小闪避冷却对照条：单独一行，满条可闪，闪避/收招中回填。
+	dodge_bar_label = _label("闪避", 12, Color(0.75, 0.88, 1.0))
+	dodge_bar_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	dodge_bar_label.position = Vector2(28, -26)
+	hud.add_child(dodge_bar_label)
+	dodge_bar = _bar(Vector2(96, 5), Color(0.45, 0.78, 1.0))
+	dodge_bar.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	dodge_bar.position = Vector2(68, -22)
+	dodge_bar.max_value = 1.0
+	dodge_bar.value = 1.0
+	hud.add_child(dodge_bar)
+
 	potion_label = _label("药水 ×3", 13)
 	potion_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	potion_label.position = Vector2(28, -46)
@@ -743,6 +805,7 @@ func _build_ui() -> void:
 	_lock_bar_size(interrupt_bar, Vector2(300, 4))
 	_lock_bar_size(hp_bar, Vector2(210, 8))
 	_lock_bar_size(st_bar, Vector2(168, 6))
+	_lock_bar_size(dodge_bar, Vector2(96, 5))
 
 	# 开始界面
 	title_panel = Control.new()
@@ -752,7 +815,7 @@ func _build_ui() -> void:
 	dim.color = Color(0.05, 0.05, 0.07, 0.72)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	title_panel.add_child(dim)
-	var title := _label("战斗向微型原型 v0.3", 44)
+	var title := _label("战斗向微型原型 v0.5", 44)
 	title.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	title.position = Vector2(-230, 70)
 	title_panel.add_child(title)
@@ -814,6 +877,20 @@ func _update_hud() -> void:
 	st_bar.max_value = player.max_stamina()
 	st_bar.value = player.stamina
 	exhausted_label.visible = player.exhausted
+	if dodge_bar != null:
+		var ready: float = player.dodge_ready_ratio()
+		dodge_bar.max_value = 1.0
+		dodge_bar.value = ready
+		var locked: bool = player.dodge_locked()
+		# 满条=可闪；闪避/收招中条在回填。颜色只做对照，不改判定。
+		if locked:
+			dodge_bar.modulate = Color(0.7, 0.82, 1.0)
+		elif ready >= 0.999:
+			dodge_bar.modulate = Color(1, 1, 1)
+		else:
+			dodge_bar.modulate = Color(0.85, 0.7, 0.55)
+		if dodge_bar_label != null:
+			dodge_bar_label.modulate = Color(0.75, 0.88, 1.0) if ready >= 0.999 and not locked else Color(0.6, 0.65, 0.7)
 	potion_label.text = "药水 ×%d" % player.potions
 	for i in range(mark_rects.size()):
 		mark_rects[i].color = Color(1.0, 0.82, 0.25) if i < marks else Color(0.15, 0.15, 0.18, 0.85)

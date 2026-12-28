@@ -44,6 +44,7 @@ var break_timer: float = 0.0
 
 var stun_timer: float = 0.0
 var invuln_debug: bool = false
+var dodge_buffer: float = 0.0
 
 # 测试用：脚本注入输入
 var scripted: bool = false
@@ -130,6 +131,10 @@ func _physics_process(delta: float) -> void:
 func _tick_timers(delta: float) -> void:
 	parry_timer = maxf(0.0, parry_timer - delta)
 	parry_cd = maxf(0.0, parry_cd - delta)
+	# 只在闪避和收招期间暂停缓冲倒计时，避免收招前按下的闪避被吞。
+	# 防御和受击僵直期间仍按 0.18 秒过期，避免松开防御或僵直结束后突然补一次闪避。
+	if state != St.DODGE and state != St.DODGE_RECOVER:
+		dodge_buffer = maxf(0.0, dodge_buffer - delta)
 	combo_reset = maxf(0.0, combo_reset - delta)
 	if combo_reset <= 0.0 and state != St.ATTACK:
 		combo_index = 0
@@ -145,6 +150,8 @@ func _handle_input() -> void:
 
 	if dodge_pressed:
 		dodge_held_time = 0.0
+		# 表现层输入缓冲：收招/恢复刚结束时的按键不被吞掉。不缩短设计上的闪避时长。
+		dodge_buffer = 0.18
 
 	if state == St.STUN:
 		return
@@ -152,9 +159,11 @@ func _handle_input() -> void:
 	# 攻击前摇可以被闪避或防御取消；出招后不能取消。闪避和防御本身不能被取消。
 	var can_start := state == St.MOVE
 	var attack_cancel := state == St.ATTACK and attack_phase == "windup"
+	var want_dodge := dodge_pressed or dodge_buffer > 0.0
 
-	if dodge_pressed and (can_start or attack_cancel) and can_act():
+	if want_dodge and (can_start or attack_cancel) and can_act():
 		if _try_spend(float(ConfigDB.p("dodgeStaminaCost", 18))):
+			dodge_buffer = 0.0
 			_start_dodge()
 			return
 	if block_pressed and (can_start or attack_cancel) and can_act():
@@ -258,6 +267,11 @@ func _update_state(delta: float) -> void:
 			dodge_timer += delta
 			if dodge_timer >= float(ConfigDB.p("dodgeRecovery", 0.12)):
 				state = St.MOVE
+				# 收招结束立刻消费缓冲，减少「连按第二下不跟手」。
+				if dodge_buffer > 0.0 and can_act():
+					if _try_spend(float(ConfigDB.p("dodgeStaminaCost", 18))):
+						dodge_buffer = 0.0
+						_start_dodge()
 		St.BLOCK:
 			_update_block(delta)
 		St.DRINK:
@@ -585,6 +599,27 @@ func _update_anim() -> void:
 		St.DEAD:
 			if view.current() != "Death01":
 				view.play_once("Death01", 1.6, blend)
+
+
+## 闪避可用比例：1 可用，0 刚进入闪避锁。给 HUD 对照「跟不跟手」用，不是额外 CD 数值。
+func dodge_ready_ratio() -> float:
+	var dur := float(ConfigDB.p("dodgeDuration", 0.42))
+	var rec := float(ConfigDB.p("dodgeRecovery", 0.12))
+	var total := dur + rec
+	if total <= 0.001:
+		return 1.0
+	if state == St.DODGE:
+		return clampf(dodge_timer / total, 0.0, 1.0)
+	if state == St.DODGE_RECOVER:
+		return clampf((dur + dodge_timer) / total, 0.0, 1.0)
+	if exhausted:
+		return 0.0
+	if stamina < float(ConfigDB.p("dodgeStaminaCost", 18)):
+		return 0.0
+	return 1.0
+
+func dodge_locked() -> bool:
+	return state == St.DODGE or state == St.DODGE_RECOVER
 
 func is_attack_windup() -> bool:
 	return state == St.ATTACK and attack_phase == "windup"

@@ -412,7 +412,16 @@ func _process(delta: float) -> void:
 					anim.speed_scale = segments[seg_index][1]
 				if seg_index >= segments.size() - 1 and pos >= float(segments[segments.size() - 1][0]) - 0.0001:
 					segments.clear()
-			anim.advance(delta)
+					# 段落结束停在末帧，连招间隙不再把 current_animation 放空弹回站立。
+					if hold_at_end and anim.current_animation != "":
+						anim.speed_scale = 0.0
+						anim.seek(minf(pos, anim.current_animation_length), true)
+			# speed_scale 为 0 时 advance 仍安全，姿势保持。
+			if anim.speed_scale != 0.0 or not hold_at_end:
+				anim.advance(delta)
+			elif anim.is_playing():
+				# 保持激活，但不往前走时间。
+				pass
 		_restore_untracked_spine()
 	if flash_timer > 0.0:
 		flash_timer -= delta

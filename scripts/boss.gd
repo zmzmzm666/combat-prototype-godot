@@ -21,6 +21,7 @@ var slow_windup_total: float = 1.2
 var slow_long: bool = false
 var slow_dir: Vector3 = Vector3.FORWARD
 var slow_hit_done: bool = false
+var slow_pose_held: bool = false
 
 # fast
 var fast_hits: int = 2
@@ -197,6 +198,7 @@ func _start_slow() -> void:
 	slow_windup_total = float(s.get("windupLong" if slow_long else "windup", 1.25)) / _berserk_speed()
 	timer = slow_windup_total
 	slow_hit_done = false
+	slow_pose_held = false
 	game.move_banner("慢刀" + ("（延迟）" if slow_long else ""), Color(1.0, 0.45, 0.2))
 
 func _update_slow_windup(delta: float) -> void:
@@ -279,16 +281,18 @@ func _update_fast(delta: float) -> void:
 
 func _fast_hit() -> void:
 	var f: Dictionary = ConfigDB.b("fast", {})
-	_queue_next_fast_swing()
+	# 先结算本击，再按（可能已放慢的）间隔排队下一挥，避免精防后动画提前播完、判定还在打。
 	if dist_to_player() > float(f.get("hitRange", 3.0)):
 		# 闪避会把玩家带出范围：只要闪避时机正确，仍算完美闪避
 		if game.player.dodge_evaded_recently():
 			fast_results.append("perfect_dodge")
 			game.popup("完美闪避", Color(0.6, 0.9, 1.0), game.player.global_position)
 			game.on_player_defense_result("perfect_dodge")
+			_queue_next_fast_swing()
 			return
 		fast_results.append("miss")
 		game.popup("落空", Color(0.8, 0.8, 0.8), game.player.global_position)
+		_queue_next_fast_swing()
 		return
 	var result: String = game.player.receive_boss_attack("fast", float(f.get("damage", 9)) * _damage_mult(), true)
 	fast_results.append(result)
@@ -303,6 +307,7 @@ func _fast_hit() -> void:
 		game.popup("完美闪避", Color(0.6, 0.9, 1.0), game.player.global_position)
 	elif result == "block":
 		game.popup("普通防御", Color(0.75, 0.75, 0.85), game.player.global_position)
+	_queue_next_fast_swing()
 
 ## 当前一击已经挥出后，安排下一击的挥砍：接触帧对准下一次判定。
 func _queue_next_fast_swing() -> void:
@@ -525,21 +530,34 @@ func _update_visual() -> void:
 				view.play(loco, 1.05 if loco != "Sword_Idle" else 1.0, blend)
 		St.SLOW_WINDUP:
 			key = "slow_windup"
+			# 慢刀三段可读：抬手 → 过顶停顿（反应窗口）→ 突进下劈。
+			# 数值时长不动，只用姿势停留和颜色脉冲把窗口标清楚。
+			var raise_ratio: float = 0.4 if not slow_long else 0.32
+			var raise_t: float = slow_windup_total * raise_ratio
+			var elapsed: float = slow_windup_total - timer
 			if key != visual_key:
-				# 慢刀：举剑过顶的长前摇，延迟版抬手更慢、停在最高点更久（沿用 v0.2 的 Sword_Attack 段落）
-				view.play_timed("Sword_Attack", [0.0, 0.27], [slow_windup_total * (0.85 if not slow_long else 0.6)], blend)
-			tint = Color(1.0, 0.22, 0.08) if slow_long else Color(1.0, 0.48, 0.12)
-			strength = 1.0
+				slow_pose_held = false
+				view.play_timed("Sword_Attack", [0.0, 0.27], [maxf(raise_t, 0.08)], blend)
+			elif elapsed >= raise_t and not slow_pose_held:
+				slow_pose_held = true
+				view.pose_at("Sword_Attack", 0.27, 0.06)
+			# 后段约 38% 为反应窗口：颜色更亮、脉冲更强，和前段抬手区分开。
+			var in_react: bool = timer <= slow_windup_total * 0.38
+			if in_react:
+				tint = Color(1.0, 0.55, 0.12) if not slow_long else Color(1.0, 0.32, 0.08)
+				strength = 1.35
+			else:
+				tint = Color(1.0, 0.42, 0.14) if not slow_long else Color(0.95, 0.18, 0.06)
+				strength = 0.85
 		St.SLOW_DASH:
 			key = "slow_dash"
 			if key != visual_key:
 				var s: Dictionary = ConfigDB.b("slow", {})
 				var dash := float(s.get("dashTime", 0.45))
-				# 从举剑姿势下劈，接触帧（约 0.40 秒）落在突进前段
-				# 从举剑姿势下劈，接触帧（约 0.40 秒）落在突进前段
-				view.play_timed("Sword_Attack", [0.27, 0.40, 0.85], [dash * 0.3, dash * 0.9], blend_a)
-			tint = Color(1.0, 0.3, 0.1)
-			strength = 0.8
+				# 下劈接触更快，后段跟进稍长，加强突进速度感。
+				view.play_timed("Sword_Attack", [0.27, 0.40, 0.85], [dash * 0.16, dash * 0.95], blend_a)
+			tint = Color(1.0, 0.22, 0.06)
+			strength = 1.0
 		St.SLOW_RECOVER, St.FAST_RECOVER, St.CHARGE_RECOVER:
 			key = "recover"
 			if key != visual_key:
@@ -554,8 +572,12 @@ func _update_visual() -> void:
 			strength = 1.0
 		St.FAST_COMBO:
 			key = "fast_combo"
-			tint = Color(1.0, 0.85, 0.2)
-			strength = 0.55
+			# 挥砍间隙若 AnimationPlayer 放空，补一个末势，避免看起来像站桩。
+			if view.current() == "" and next_swing_delay > 0.0 and fast_index > 0:
+				var prev_nm: String = _swing_for(fast_index - 1)
+				view.pose_at(prev_nm, maxf(view.anim_length(prev_nm) - 0.02, 0.01), 0.04)
+			tint = Color(1.0, 0.92, 0.25) if fast_slowed else Color(1.0, 0.85, 0.2)
+			strength = 0.75 if fast_slowed else 0.55
 		St.CHARGE:
 			key = "charge"
 			if key != visual_key:
@@ -602,8 +624,13 @@ func react_hit() -> void:
 		visual_key = "react"
 
 ## 被精准防御弹开：短促后仰。
+## 快刀连招中不能切掉后续挥砍队列，否则会出现「站着不动却还能打中」的假动作。
 func react_parried() -> void:
 	if state == St.DEAD or state == St.OUTPUT:
+		return
+	if state == St.FAST_COMBO or state == St.FAST_WINDUP:
+		view.flash(Color(1.0, 0.95, 0.55), 0.22, 0.85)
+		view.freeze(0.1)
 		return
 	view.play_once("Hit_Chest" if view.has("Hit_Chest") else "Hit_Head", 0.38, 0.04)
 	visual_key = "react"
