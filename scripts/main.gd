@@ -1398,7 +1398,7 @@ func _build_ui() -> void:
 	dim.color = Color(0.05, 0.05, 0.07, 0.72)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	title_panel.add_child(dim)
-	var title := _label("战斗向微型原型 v0.7", 44)
+	var title := _label("战斗向微型原型 v0.8", 44)
 	title.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	title.position = Vector2(-230, 70)
 	title_panel.add_child(title)

@@ -235,6 +235,56 @@ func _run() -> void:
 	b.berserk_left = 0
 	await wait_until(func(): return b.state == b.St.IDLE, 3.0)
 
+	# ---- 蓄力站桩：蓄力期间不追玩家 ----
+	reset_player()
+	place(6.0)
+	b.force_move("charge")
+	await frames(2)
+	var charge_start: Vector3 = b.global_position
+	var max_charge_drift: float = 0.0
+	t = 0.0
+	while t < 2.2 and b.state == b.St.CHARGE:
+		await physics_frame
+		t += 1.0 / 60.0
+		# 玩家绕圈，引诱旧逻辑里的蓄力追击
+		p.global_position = Vector3(sin(t * 3.0) * 4.0, 0.0, 3.0 + cos(t * 2.2) * 2.0)
+		var drift: float = Vector2(b.global_position.x - charge_start.x, b.global_position.z - charge_start.z).length()
+		if drift > max_charge_drift:
+			max_charge_drift = drift
+	check("蓄力期间站桩不追玩家", b.state == b.St.CHARGE and max_charge_drift < 0.15, "drift=%.3f state=%s" % [max_charge_drift, b.state_name()])
+	b.state = b.St.IDLE
+	b.timer = 0.5
+	await wait_until(func(): return b.state == b.St.IDLE, 2.0)
+
+	# ---- 快刀精防第一下：不再放慢后续，改为加宽防御窗口 ----
+	reset_player()
+	place(3.0)
+	b.force_move("fast")
+	b.fast_hits = 3
+	await wait_until(func(): return b.state == b.St.FAST_WINDUP and b.timer <= 0.10, 2.0)
+	p.press("block")
+	var saw_bonus := false
+	var interval_ok := false
+	# hitInterval=0.62 / slowedHitInterval=0.95（data/boss.json）；本脚本作 SceneTree 入口时不直接引用 autoload。
+	var base_interval: float = 0.62
+	var slowed_interval: float = 0.95
+	t = 0.0
+	while t < 5.0:
+		await physics_frame
+		t += 1.0 / 60.0
+		if b.state == b.St.FAST_COMBO and b.fast_index >= 1:
+			saw_bonus = p.combo_defense_bonus >= 0.07
+			# 后续间隔应保持正常 hitInterval（允许狂暴倍率），不得切到 slowedHitInterval
+			interval_ok = b.fast_interval <= base_interval * 1.05 + 0.001 and b.fast_interval < slowed_interval * 0.9
+			break
+		if b.state != b.St.FAST_COMBO and b.state != b.St.FAST_WINDUP and t > 0.8:
+			break
+	p.release("block")
+	await frames(3)
+	check("精防第一下后后续快刀不放慢", interval_ok, "fast_interval=%.3f base=%.3f slowed=%.3f results=%s" % [b.fast_interval, base_interval, slowed_interval, str(b.fast_results)])
+	check("精防第一下后防御窗口加宽", saw_bonus, "bonus=%.3f expect>=0.07 results=%s" % [p.combo_defense_bonus, str(b.fast_results)])
+	await wait_until(func(): return b.state == b.St.IDLE, 3.0)
+
 	# ---- 破防技与输出窗口 ----
 	reset_player()
 	place(6.0)

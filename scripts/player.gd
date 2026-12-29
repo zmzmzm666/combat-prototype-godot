@@ -33,6 +33,9 @@ var sprinting: bool = false
 # block
 var parry_timer: float = 0.0
 var parry_cd: float = 0.0
+## 快刀连段里精防第一下后的后续窗口奖励（秒）；只加宽精防/闪避可读窗，不改伤害与判定距离。
+var combo_defense_bonus: float = 0.0
+var combo_defense_bonus_hits: int = 0
 var blocking: bool = false
 
 # drink
@@ -74,8 +77,8 @@ func setup(g: Node) -> void:
 			if mat is BaseMaterial3D and (mat as BaseMaterial3D).albedo_texture != null and (mat as BaseMaterial3D).albedo_texture.resource_path.ends_with("T_Ranger_BaseColor.png"):
 				(mat as BaseMaterial3D).albedo_texture = outfit_tex
 	view.recolor(Color(1.5, 1.5, 1.6))
-	view.attach_prop("res://assets/models/sword_1handed.gltf", "hand_r", float(ConfigDB.f("playerSwordScale", 0.6)), Transform3D(Basis.from_euler(Vector3(deg_to_rad(90), deg_to_rad(90), 0)), Vector3.ZERO), "sword")
-	view.attach_prop("res://assets/models/shield_round.gltf", "hand_l", float(ConfigDB.f("shieldScale", 0.5)), Transform3D.IDENTITY, "shield")
+	view.attach_prop("res://assets/models/sword_1handed.gltf", "hand_r", float(ConfigDB.f("playerSwordScale", 0.6)), Transform3D(Basis.from_euler(Vector3(0.0, deg_to_rad(90.0), deg_to_rad(90.0))), Vector3(-0.035, 0.059, -0.012)), "sword")
+	view.attach_prop("res://assets/models/shield_round.gltf", "hand_l", float(ConfigDB.f("shieldScale", 0.5)), Transform3D(Basis.from_euler(Vector3(0.0, deg_to_rad(90.0), 0.0)), Vector3(-0.058, 0.041, -0.013)), "shield")
 	view.attach_prop("res://assets/models/mug_full.gltf", "hand_l", 0.6, Transform3D.IDENTITY, "mug")
 	view.set_prop_visible("mug", false)
 	var shape := CollisionShape3D.new()
@@ -264,7 +267,7 @@ func _start_block(allow_parry: bool = true) -> void:
 	_try_spend(float(ConfigDB.p("blockStaminaCostOnPress", 4)))
 	Sfx.play("block")
 	if allow_parry and parry_cd <= 0.0 and not exhausted:
-		parry_timer = float(ConfigDB.p("parryWindow", 0.2))
+		parry_timer = float(ConfigDB.p("parryWindow", 0.2)) + combo_defense_bonus
 		parry_cd = float(ConfigDB.p("parryCooldown", 0.55))
 	else:
 		parry_timer = 0.0
@@ -399,7 +402,8 @@ func _update_dodge(delta: float) -> void:
 func is_invulnerable() -> bool:
 	if state != St.DODGE:
 		return false
-	return dodge_timer >= float(ConfigDB.p("dodgeIFrameStart", 0.04)) and dodge_timer <= float(ConfigDB.p("dodgeIFrameEnd", 0.3))
+	var i_end := float(ConfigDB.p("dodgeIFrameEnd", 0.3)) + combo_defense_bonus
+	return dodge_timer >= float(ConfigDB.p("dodgeIFrameStart", 0.04)) and dodge_timer <= i_end
 
 func _update_block(delta: float) -> void:
 	if not _held("block") or exhausted:
@@ -467,6 +471,15 @@ func restore_stamina(amount: float) -> void:
 func refill_stamina() -> void:
 	stamina = max_stamina()
 	exhausted = false
+
+## 快刀第一下精防成功后调用：后续同连段精防窗与闪避无敌窗各加宽一点。
+func grant_combo_defense_bonus() -> void:
+	combo_defense_bonus = float(ConfigDB.p("comboDefenseBonus", 0.08))
+	combo_defense_bonus_hits = 3
+
+func clear_combo_defense_bonus() -> void:
+	combo_defense_bonus = 0.0
+	combo_defense_bonus_hits = 0
 
 ## Boss 命中判定。kind: "slow" 不可防御，"fast" 可防御。
 ## 返回 "perfect_dodge" / "perfect_parry" / "block" / "hit"

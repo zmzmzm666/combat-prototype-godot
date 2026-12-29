@@ -280,7 +280,8 @@ func attach_prop(path: String, bone: String, scale_factor: float = 1.0, offset: 
 	# GL Compatibility 下，开着方向光阴影时，侧移中横过来的剑会被画成发白、边缘发虚的长条。
 	# 剑改为不受光照和阴影影响，保留原贴图。
 	if prop_key == "sword":
-		_make_unshaded(p)
+		# 保留贴图，剑柄/护手才能辨认；只关光照与投影（与 boss_sword 一致）。
+		_make_unshaded(p, Color.WHITE, true)
 	# Boss 的剑若也改成深钢色，快刀接触帧会变成压在玩家身上的一块深色板，刀形看不清。
 	# Boss 剑保留原贴图，只关光照和投影。
 	if prop_key == "boss_sword":

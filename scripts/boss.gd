@@ -53,7 +53,7 @@ func setup(g: Node) -> void:
 	view.setup("res://assets/models/outfits/Female_Ranger.gltf", float(ConfigDB.f("bossScale", 1.25)), Color(float(bt[0]), float(bt[1]), float(bt[2]), float(bt[3])))
 	# 保留 Ranger 深绿兜帽，但整体提亮，避免在暗背景里轮廓发黑。
 	view.recolor(Color(2.2, 2.3, 2.1))
-	view.attach_prop("res://assets/models/sword_1handed.gltf", "hand_r", float(ConfigDB.f("bossSwordScale", 0.8)), Transform3D(Basis.from_euler(Vector3(deg_to_rad(90), deg_to_rad(90), 0)), Vector3.ZERO), "boss_sword")
+	view.attach_prop("res://assets/models/sword_1handed.gltf", "hand_r", float(ConfigDB.f("bossSwordScale", 0.8)), Transform3D(Basis.from_euler(Vector3(0.0, deg_to_rad(90.0), deg_to_rad(90.0))), Vector3(-0.030, 0.051, 0.000)), "boss_sword")
 	var shape := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = float(ConfigDB.b("radius", 0.8))
@@ -296,6 +296,8 @@ func _start_fast() -> void:
 	fast_index = 0
 	fast_slowed = false
 	fast_results.clear()
+	if game.player != null:
+		game.player.clear_combo_defense_bonus()
 	game.move_banner("快刀 ×%d" % fast_hits, Color(1.0, 0.9, 0.25))
 
 func _update_fast_windup(delta: float) -> void:
@@ -375,9 +377,10 @@ func _fast_hit() -> void:
 	var result: String = game.player.receive_boss_attack("fast", float(f.get("damage", 9)) * _damage_mult(), true)
 	fast_results.append(result)
 	if result == "perfect_parry" and fast_index == 0 and not fast_slowed:
+		# 精防第一下后不再放慢后续连段；改为给玩家后续精防/闪避窗口奖励。
 		fast_slowed = true
-		fast_interval = float(f.get("slowedHitInterval", 0.95)) / _berserk_speed()
-		game.popup("精准防御！动作放慢", Color(1.0, 0.95, 0.4), global_position + Vector3(0, 3.2, 0))
+		game.player.grant_combo_defense_bonus()
+		game.popup("精准防御！后续窗口加宽", Color(1.0, 0.95, 0.4), global_position + Vector3(0, 3.2, 0))
 		view.flash(Color(1.0, 0.95, 0.5), 0.16, 0.32)
 	elif result == "perfect_parry":
 		game.popup("精准防御", Color(1.0, 0.95, 0.4), game.player.global_position)
@@ -519,6 +522,8 @@ var next_swing_len: float = 0.43
 
 func _end_fast() -> void:
 	fast_swing_driving = false
+	if game.player != null:
+		game.player.clear_combo_defense_bonus()
 	var ok := fast_results.size() == fast_hits
 	for r in fast_results:
 		if r != "perfect_parry" and r != "perfect_dodge":
@@ -545,8 +550,9 @@ func _start_charge() -> void:
 
 func _update_charge(delta: float) -> void:
 	timer -= delta
-	# 蓄力时间不变；玩家跑远时蓄力期间也跟上去，避免站着看玩家脱离。
-	_chase_player(3.6, float(ConfigDB.p("sprintSpeed", 7.6)) * 1.12)
+	# 蓄力站桩：停在起手位置，不再边蓄力边追玩家（追击只保留在慢刀/快刀前摇）。
+	velocity.x = 0.0
+	velocity.z = 0.0
 	if timer <= 0.0:
 		# 未打断：狂暴接下来两招
 		berserk_left = int(ConfigDB.b("berserkMoves", 2)) + 1  # 本招结束时会减 1，所以 +1
@@ -730,25 +736,33 @@ func _update_visual() -> void:
 					view.play(loco, anim_sp, b_use)
 		St.SLOW_WINDUP:
 			key = "slow_windup"
-			# 慢刀三段可读：抬手 → 过顶停顿（反应窗口）→ 突进下劈。
-			# 数值时长不动，只用姿势停留和颜色脉冲把窗口标清楚。
-			var raise_ratio: float = 0.4 if not slow_long else 0.32
+			# 慢刀可读信号（全程 scrub，不靠 play_timed / 淡染色）：
+			# 1) 抬到过顶 0.33 2) 明显后拉到 0.20（落刀信号）
+			# 3) 在 0.20 停够反应窗 4) SLOW_DASH 从 0.20 下劈到 0.52。
+			# play_timed 不能倒放；前摇段也改 scrub，避免被其它动作残留打断。
+			# windup/伤害/判定距离不动；只改姿势时间轴。
+			var raise_ratio: float = 0.38 if not slow_long else 0.32
 			var raise_t: float = slow_windup_total * raise_ratio
 			var elapsed: float = slow_windup_total - timer
+			const SLOW_RAISE_PEAK := 0.33
+			const SLOW_COIL_POSE := 0.20
+			const SLOW_COIL_DUR := 0.18
 			if key != visual_key:
 				slow_pose_held = false
-				view.play_timed("Sword_Attack", [0.0, 0.27], [maxf(raise_t, 0.08)], blend)
-			elif elapsed >= raise_t and not slow_pose_held:
-				slow_pose_held = true
-				view.pose_at("Sword_Attack", 0.27, 0.06)
-			# 后段约 38% 为反应窗口：颜色更亮、脉冲更强，和前段抬手区分开。
-			var in_react: bool = timer <= slow_windup_total * 0.38
-			if in_react:
-				tint = Color(1.0, 0.55, 0.12) if not slow_long else Color(1.0, 0.32, 0.08)
-				strength = 1.35
+			if elapsed < raise_t:
+				var raise_u: float = clampf(elapsed / maxf(raise_t, 0.10), 0.0, 1.0)
+				view.scrub("Sword_Attack", lerpf(0.0, SLOW_RAISE_PEAK, raise_u))
 			else:
-				tint = Color(1.0, 0.42, 0.14) if not slow_long else Color(0.95, 0.18, 0.06)
-				strength = 0.85
+				slow_pose_held = true
+				var coil_u: float = clampf((elapsed - raise_t) / SLOW_COIL_DUR, 0.0, 1.0)
+				view.scrub("Sword_Attack", lerpf(SLOW_RAISE_PEAK, SLOW_COIL_POSE, coil_u))
+			var in_signal: bool = slow_pose_held or elapsed >= raise_t
+			if in_signal:
+				tint = Color(1.0, 0.50, 0.16)
+				strength = 0.22
+			else:
+				tint = Color(1.0, 0.38, 0.12)
+				strength = 0.10
 		St.SLOW_DASH:
 			key = "slow_dash"
 			if key != visual_key:
@@ -763,8 +777,8 @@ func _update_visual() -> void:
 				# 命中检查在 move_and_slide 之前，进入攻击距离的下一物理帧才结算。
 				# 下劈接触帧对准这一次结算，而不是提前一帧的到达。
 				var contact_at := minf(arrive_t + get_physics_process_delta_time(), maxf(dash - 0.02, arrive_t))
-				# 0.40 时刀还横在身前；真正下劈到位约在 0.52。
-				view.play_timed("Sword_Attack", [0.27, 0.52, 0.78], [contact_at, maxf(dash - contact_at, 0.05)], 0.0)
+				# 从后拉蓄势帧 0.20 起下劈到接触 0.52；行程 tip_y 约 2.55→0.11，可看清。
+				view.play_timed("Sword_Attack", [0.20, 0.52, 0.78], [maxf(contact_at, 0.18), maxf(dash - maxf(contact_at, 0.18), 0.05)], 0.0)
 			tint = Color(1.0, 0.22, 0.06)
 			strength = 1.0
 		St.SLOW_RECOVER, St.FAST_RECOVER, St.CHARGE_RECOVER:
