@@ -45,6 +45,12 @@ var break_timer: float = 0.0
 var stun_timer: float = 0.0
 var invuln_debug: bool = false
 var dodge_buffer: float = 0.0
+var attack_buffer: float = 0.0
+var dodge_seq: int = 0
+var stun_seq: int = 0
+var block_hit_timer: float = 0.0
+var block_hit_seq: int = 0
+var break_finish_timer: float = 0.0
 
 # 测试用：脚本注入输入
 var scripted: bool = false
@@ -135,6 +141,9 @@ func _tick_timers(delta: float) -> void:
 	# 防御和受击僵直期间仍按 0.18 秒过期，避免松开防御或僵直结束后突然补一次闪避。
 	if state != St.DODGE and state != St.DODGE_RECOVER:
 		dodge_buffer = maxf(0.0, dodge_buffer - delta)
+	attack_buffer = maxf(0.0, attack_buffer - delta)
+	block_hit_timer = maxf(0.0, block_hit_timer - delta)
+	break_finish_timer = maxf(0.0, break_finish_timer - delta)
 	combo_reset = maxf(0.0, combo_reset - delta)
 	if combo_reset <= 0.0 and state != St.ATTACK:
 		combo_index = 0
@@ -152,6 +161,8 @@ func _handle_input() -> void:
 		dodge_held_time = 0.0
 		# 表现层输入缓冲：收招/恢复刚结束时的按键不被吞掉。不缩短设计上的闪避时长。
 		dodge_buffer = 0.18
+	if attack_pressed and state != St.MOVE and state != St.ATTACK:
+		attack_buffer = 0.18
 
 	if state == St.STUN:
 		return
@@ -167,7 +178,11 @@ func _handle_input() -> void:
 			_start_dodge()
 			return
 	if block_pressed and (can_start or attack_cancel) and can_act():
-		_start_block()
+		_start_block(true)
+		return
+	if _held("block") and can_start and can_act():
+		# 收招或硬直期间提前按住防御：恢复后立刻举盾，但不给精防窗口，避免按住蹭精防。
+		_start_block(false)
 		return
 	if break_pressed and can_start and can_act() and game.marks_full() and not game.output_window:
 		_start_break()
@@ -175,12 +190,13 @@ func _handle_input() -> void:
 	if potion_pressed and can_start and can_act() and potions > 0 and hp < max_hp():
 		_start_drink()
 		return
-	if attack_pressed:
+	if attack_pressed or (attack_buffer > 0.0 and can_start):
 		if can_start and can_act():
+			attack_buffer = 0.0
 			if combo_reset <= 0.0:
 				combo_index = 0
 			_start_attack()
-		elif state == St.ATTACK:
+		elif attack_pressed and state == St.ATTACK:
 			combo_queued = true
 
 func _try_spend(cost: float) -> bool:
@@ -202,12 +218,16 @@ func _start_attack() -> void:
 	if not _try_spend(float(ConfigDB.p("attackStaminaCost", 10))):
 		return
 	state = St.ATTACK
+	break_finish_timer = 0.0
+	dodge_visual_yaw = 0.0
 	attack_phase = "windup"
 	var c: Dictionary = _combo()
 	phase_timer = float(c.get("windup", 0.16))
 	combo_queued = false
 	swing_hit = false
-	Sfx.play("swing")
+	var swing_pitch := 1.06 if combo_index == 0 else (0.96 if combo_index == 1 else 0.82)
+	var swing_vol := -0.5 if combo_index == 0 else (0.5 if combo_index == 1 else 2.2)
+	Sfx.play("swing", swing_pitch, swing_vol)
 
 func _combo() -> Dictionary:
 	var arr: Array = ConfigDB.p("combo", [])
@@ -218,6 +238,9 @@ func _combo() -> Dictionary:
 func _start_dodge() -> void:
 	state = St.DODGE
 	dodge_timer = 0.0
+	dodge_seq += 1
+	attack_buffer = 0.0
+	break_finish_timer = 0.0
 	var input := move_input()
 	if input.length() > 0.2:
 		dodge_dir = game.camera_relative(input)
@@ -230,13 +253,17 @@ func _start_dodge() -> void:
 	attack_phase = ""
 	Sfx.play("dodge")
 
-func _start_block() -> void:
+func _start_block(allow_parry: bool = true) -> void:
 	state = St.BLOCK
 	blocking = true
 	attack_phase = ""
+	attack_buffer = 0.0
+	block_hit_timer = 0.0
+	break_finish_timer = 0.0
+	dodge_visual_yaw = 0.0
 	_try_spend(float(ConfigDB.p("blockStaminaCostOnPress", 4)))
 	Sfx.play("block")
-	if parry_cd <= 0.0 and not exhausted:
+	if allow_parry and parry_cd <= 0.0 and not exhausted:
 		parry_timer = float(ConfigDB.p("parryWindow", 0.2))
 		parry_cd = float(ConfigDB.p("parryCooldown", 0.55))
 	else:
@@ -246,10 +273,14 @@ func _start_drink() -> void:
 	state = St.DRINK
 	drink_timer = 0.0
 	drink_healed = false
+	break_finish_timer = 0.0
+	dodge_visual_yaw = 0.0
 
 func _start_break() -> void:
 	state = St.BREAK
 	break_timer = 0.0
+	break_finish_timer = 0.0
+	dodge_visual_yaw = 0.0
 	game.on_break_started()
 
 func _update_state(delta: float) -> void:
@@ -265,13 +296,12 @@ func _update_state(delta: float) -> void:
 			_update_dodge(delta)
 		St.DODGE_RECOVER:
 			dodge_timer += delta
+			# 按住闪避+方向键衔接疾跑时，保持收招动作锁（不缩短 dodgeRecovery），
+			# 但不把移动速度归零，直接延续疾跑位移，消除中间停顿几帧的顿挫感。
+			if _is_sprint_transition():
+				_move_locomotion(delta)
 			if dodge_timer >= float(ConfigDB.p("dodgeRecovery", 0.12)):
-				state = St.MOVE
-				# 收招结束立刻消费缓冲，减少「连按第二下不跟手」。
-				if dodge_buffer > 0.0 and can_act():
-					if _try_spend(float(ConfigDB.p("dodgeStaminaCost", 18))):
-						dodge_buffer = 0.0
-						_start_dodge()
+				_exit_to_move(delta)
 		St.BLOCK:
 			_update_block(delta)
 		St.DRINK:
@@ -281,9 +311,31 @@ func _update_state(delta: float) -> void:
 		St.STUN:
 			stun_timer -= delta
 			if stun_timer <= 0.0:
-				state = St.MOVE
+				_exit_to_move(delta)
 		St.DEAD:
 			pass
+
+func _exit_to_move(delta: float) -> void:
+	state = St.MOVE
+	# 动作结束当帧立刻消费缓冲或补举盾，消除收招衔接吃键与单帧停步。
+	if dodge_buffer > 0.0 and can_act():
+		if _try_spend(float(ConfigDB.p("dodgeStaminaCost", 18))):
+			dodge_buffer = 0.0
+			_start_dodge()
+			return
+	if _held("block") and can_act():
+		_start_block(false)
+		return
+	if attack_buffer > 0.0 and can_act():
+		attack_buffer = 0.0
+		if combo_reset <= 0.0:
+			combo_index = 0
+		_start_attack()
+		return
+	_move_locomotion(delta)
+
+func _is_sprint_transition() -> bool:
+	return _held("dodge") and move_input().length() > 0.15
 
 func _move_locomotion(_delta: float) -> void:
 	var input := move_input()
@@ -306,6 +358,11 @@ func _update_attack(delta: float) -> void:
 	if phase_timer > 0.0:
 		if attack_phase == "active" and not swing_hit:
 			swing_hit = true
+			# 命中结算当帧若渲染帧略滞后于物理帧，先对齐到接触帧，避免 hitstop 定格在前摇未挥出。
+			var nm := _combo_anim(combo_index)
+			var contact := _combo_contact(combo_index)
+			if view != null and view.anim != null and view.current() == nm and view.anim.current_animation_position < contact:
+				view.anim.seek(contact, true)
 			game.player_swing_hits(float(c.get("windowDamage" if game.output_window else "damage", 5)), float(ConfigDB.p("attackRange", 2.5)), float(ConfigDB.p("attackArcDeg", 130)))
 		return
 	match attack_phase:
@@ -324,8 +381,8 @@ func _update_attack(delta: float) -> void:
 			else:
 				combo_index = 0 if combo_index >= arr.size() - 1 else combo_index + 1
 				combo_reset = float(ConfigDB.p("comboResetTime", 0.9))
-				state = St.MOVE
 				attack_phase = ""
+				_exit_to_move(delta)
 
 func _update_dodge(delta: float) -> void:
 	dodge_timer += delta
@@ -347,7 +404,8 @@ func is_invulnerable() -> bool:
 func _update_block(delta: float) -> void:
 	if not _held("block") or exhausted:
 		blocking = false
-		state = St.MOVE
+		block_hit_timer = 0.0
+		_exit_to_move(delta)
 		return
 	stamina -= float(ConfigDB.p("blockDrainPerSec", 14)) * delta
 	regen_delay = float(ConfigDB.p("staminaRegenDelay", 0.7))
@@ -355,6 +413,7 @@ func _update_block(delta: float) -> void:
 		stamina = 0.0
 		exhausted = true
 		blocking = false
+		block_hit_timer = 0.0
 		state = St.MOVE
 
 func _update_drink(delta: float) -> void:
@@ -364,10 +423,13 @@ func _update_drink(delta: float) -> void:
 		drink_healed = true
 		potions -= 1
 		hp = minf(max_hp(), hp + float(ConfigDB.p("potionHeal", 40)))
+		view.flash(Color(0.35, 1.0, 0.55), 0.25, 0.75)
 		Sfx.play("mark")
 		game.popup("回血", Color(0.5, 1.0, 0.5), global_position)
+		if game.has_method("on_player_healed"):
+			game.on_player_healed()
 	if drink_timer >= float(ConfigDB.p("potionDuration", 0.9)):
-		state = St.MOVE
+		_exit_to_move(delta)
 
 func _update_break(delta: float) -> void:
 	break_timer += delta
@@ -375,8 +437,11 @@ func _update_break(delta: float) -> void:
 	to_boss.y = 0.0
 	var stop := float(ConfigDB.p("breakDashStopDistance", 1.8))
 	if to_boss.length() <= stop or break_timer >= float(ConfigDB.p("breakDashMaxTime", 0.8)):
-		state = St.MOVE
+		break_finish_timer = 0.34
+		anim_break_finish_played = false
+		dodge_visual_yaw = 0.0
 		game.on_break_arrived()
+		_exit_to_move(delta)
 		return
 	var dir := to_boss.normalized()
 	var sp := float(ConfigDB.p("breakDashSpeed", 22))
@@ -415,13 +480,13 @@ func _resolve_boss_attack(kind: String, damage: float, from_combo: bool) -> Stri
 	if state == St.DEAD:
 		return "hit"
 	if is_invulnerable():
-		view.flash(Color(0.6, 0.9, 1.0), 0.15)
+		view.flash(Color(0.55, 0.92, 1.0), 0.30, 1.7)
 		return "perfect_dodge"
 	var facing_ok := _facing_attacker()
 	if state == St.BLOCK and facing_ok and kind != "slow":
 		if parry_timer > 0.0:
-			view.flash(Color(1.0, 0.95, 0.4), 0.18, 0.7)
-			Sfx.play("parry")
+			view.flash(Color(1.0, 0.92, 0.35), 0.14, 0.26)
+			# 精防音效只在反馈入口播一次，避免同一帧叠两声不同音高的 parry。
 			return "perfect_parry"
 		stamina -= float(ConfigDB.p("blockHitStaminaCost", 16))
 		regen_delay = float(ConfigDB.p("staminaRegenDelay", 0.7))
@@ -436,8 +501,10 @@ func _resolve_boss_attack(kind: String, damage: float, from_combo: bool) -> Stri
 			return "hit"
 		if ratio > 0.0:
 			_apply_damage(damage * ratio, from_combo, false)
-		view.flash(Color(0.7, 0.7, 0.8), 0.1)
-		Sfx.play("hit")
+		block_hit_timer = 0.24
+		block_hit_seq += 1
+		view.flash(Color(0.72, 0.82, 0.96), 0.10, 0.75)
+		Sfx.play("hit", 0.86, -1.0)
 		return "block"
 	_apply_damage(damage, from_combo)
 	return "hit"
@@ -475,6 +542,7 @@ func _apply_damage(damage: float, from_combo: bool, interrupt: bool = true) -> v
 		stun = float(ConfigDB.p("fastComboMissStun", 0.3))
 	state = St.STUN
 	stun_timer = stun
+	stun_seq += 1
 	blocking = false
 	attack_phase = ""
 
@@ -497,6 +565,10 @@ func _clamp_arena() -> void:
 		global_position.z = flat.y
 
 var anim_attack_index: int = -1
+var anim_dodge_seq: int = -1
+var anim_stun_seq: int = -1
+var anim_block_hit_seq: int = -1
+var anim_break_finish_played: bool = false
 var dodge_visual_yaw: float = 0.0
 
 
@@ -530,15 +602,18 @@ func _dodge_anim() -> String:
 		return "M2M_Dodge_left" if dodge_input.x < 0.0 else "M2M_Dodge_right"
 	if dodge_input.y > 0.0:
 		return "M2M_Dodge_back"
-	return "Dodge_Forward"
+	# Dodge_Forward 是后闪沿前后镜像，脚尖和胸口会转到背对 Boss、朝向镜头，
+	# 看起来像先转身再后跳。Sprint 朝向对，但是跑步，不像闪避。
+	# Shield_Dash 前半段是朝 Boss 的前冲步，约 0.56 秒后才侧身站起。前闪只用前半段。
+	return "Shield_Dash"
 
 func _combo_anim(i: int) -> String:
 	var names := ["Sword_Regular_A", "Sword_Regular_B", "Sword_Regular_C"]
 	return names[clampi(i, 0, 2)]
 
-## 每段挥砍的接触帧（动画内秒），由手部速度峰值测得。
+## 每段挥砍的接触帧（动画内秒），由剑尖最远前探（-Z）实测校准。
 func _combo_contact(i: int) -> float:
-	var ts := [0.25, 0.27, 0.65]
+	var ts := [0.24, 0.24, 0.68]
 	return ts[clampi(i, 0, 2)]
 
 func _update_anim() -> void:
@@ -546,24 +621,46 @@ func _update_anim() -> void:
 		return
 	var blend := float(ConfigDB.f("animBlend", 0.16))
 	var blend_a := float(ConfigDB.f("animBlendAction", 0.07))
-	# 锁定 Boss：闪避不再把外观转到闪避方向，改用前后左右侧跳，保持面向 Boss。
-	dodge_visual_yaw = lerp_angle(dodge_visual_yaw, 0.0, 0.35)
+	# 锁定 Boss：普通移动与闪避保持面向 Boss；疾跑（含闪避接疾跑）时外观平滑转向实际跑动方向，避免侧向/倒退播 Sprint 滑步。
+	var target_visual_yaw := 0.0
+	var is_sprint_visual := (state == St.MOVE and sprinting) or (state == St.DODGE_RECOVER and _is_sprint_transition())
+	if is_sprint_visual:
+		var flat_v := Vector3(velocity.x, 0.0, velocity.z)
+		if flat_v.length() > 0.3:
+			var local_v := _local_flat(flat_v)
+			target_visual_yaw = atan2(-local_v.x, -local_v.z)
+	var yaw_t := 1.0 - exp(-18.0 * get_physics_process_delta_time())
+	dodge_visual_yaw = lerp_angle(dodge_visual_yaw, target_visual_yaw, yaw_t)
 	view.rotation.y = dodge_visual_yaw
 	view.set_prop_visible("mug", state == St.DRINK)
+	# 喝药时酒杯与圆盾同挂左手，临时隐藏圆盾避免穿模。
+	view.set_prop_visible("shield", state != St.DRINK)
 	if state != St.ATTACK:
 		anim_attack_index = -1
 	match state:
 		St.MOVE:
 			var sp := Vector2(velocity.x, velocity.z).length()
-			if exhausted and sp <= 0.3:
-				view.play("M2M_Tired Hunched", 1.0, blend)
+			var loco_blend := maxf(blend, 0.14)
+			if break_finish_timer > 0.0 and sp <= 0.3:
+				# 破防技突进到达后补一段纯表现收势劈砍（不锁输入，一动即取消）。
+				if not anim_break_finish_played:
+					anim_break_finish_played = true
+					view.play_timed("Sword_Regular_C", [0.52, 0.72, 1.25], [0.09, 0.25], 0.04)
+			elif exhausted and sp <= 0.3:
+				# 力竭只禁攻击/闪避/格挡，站着时保持普通待机，不用弯腰喘气。
+				view.play("Sword_Idle", 1.0, loco_blend)
 			elif sp > 5.5:
-				view.play("Sprint", 1.05, blend)
+				break_finish_timer = 0.0
+				view.play("Sprint", 1.05, loco_blend)
 			elif sp > 0.3:
+				break_finish_timer = 0.0
 				var loco := _locked_locomotion()
-				view.play(loco, clampf(sp / 3.4, 0.85, 1.35), blend)
+				view.play(loco, clampf(sp / 3.4, 0.85, 1.35), loco_blend)
+			elif _held("dodge") and move_input().length() > 0.15:
+				# 按住前闪接疾跑时，收招停步会让速度掉到 0，中间闪一帧 Sword_Idle。
+				view.play("Sprint", 1.05, loco_blend)
 			else:
-				view.play("Sword_Idle", 1.0, blend)
+				view.play("Sword_Idle", 1.0, loco_blend)
 		St.ATTACK:
 			var c := _combo()
 			if anim_attack_index != combo_index or (attack_phase == "windup" and view.current() != _combo_anim(combo_index)):
@@ -573,27 +670,51 @@ func _update_anim() -> void:
 				var length: float = view.anim_length(nm)
 				var w := float(c.get("windup", 0.16))
 				var rest := float(c.get("active", 0.1)) + float(c.get("recover", 0.26))
-				# 起手到接触帧对应前摇；接触帧到收招对应判定+后摇
-				view.play_timed(nm, [0.0, contact, length], [w, rest], blend_a)
+				# 第三段 Sword_Regular_C 前 0.40s 有一次多余挥砍，跳过前段直接从蓄势起手到 0.68 劈砍。
+				var start_t := 0.40 if combo_index == 2 else 0.0
+				var end_t := minf(1.72, length) if combo_index == 2 else length
+				# _start_attack 当帧就会走一次 _update_attack，前摇实际少 1 帧，对齐到接触帧。
+				var dt := get_physics_process_delta_time()
+				view.play_timed(nm, [start_t, contact, end_t], [maxf(w - dt, 0.05), rest], 0.04)
 		St.DODGE, St.DODGE_RECOVER:
-			var dodge_anim := _dodge_anim()
-			if view.current() != dodge_anim:
-				var dur := float(ConfigDB.p("dodgeDuration", 0.42)) + float(ConfigDB.p("dodgeRecovery", 0.12))
-				var length: float = view.anim_length(dodge_anim)
-				view.play_timed(dodge_anim, [0.0, length * 0.55, length], [dur * 0.62, dur * 0.38], blend_a)
+			if state == St.DODGE_RECOVER and _is_sprint_transition():
+				# 按住闪避接疾跑时，收招期直接平滑混入 Sprint，不卡停也不闪待机帧。
+				view.play("Sprint", 1.05, 0.10)
+			else:
+				var dodge_anim := _dodge_anim()
+				if anim_dodge_seq != dodge_seq or view.current() != dodge_anim:
+					anim_dodge_seq = dodge_seq
+					var dash_dur := float(ConfigDB.p("dodgeDuration", 0.42))
+					var dur := dash_dur + float(ConfigDB.p("dodgeRecovery", 0.12))
+					var length: float = view.anim_length(dodge_anim)
+					if dodge_anim == "Shield_Dash":
+						# 只播到侧身之前的前冲步（0.46s），铺满闪避时长，收招接疾跑时能无缝混入 Sprint。
+						view.play_timed("Shield_Dash", [0.0, 0.46], [dash_dur], 0.04)
+					else:
+						view.play_timed(dodge_anim, [0.0, length * 0.55, length], [dur * 0.62, dur * 0.38], blend_a)
 		St.BLOCK:
-			# Sword_Block 是一下一下的格挡动作，停在前段也不是举盾姿势。
-			# 按住期间改用循环的 Idle_Shield：盾在身前，保持持续防御姿态。
-			if view.current() != "Idle_Shield":
-				view.play("Idle_Shield", 1.0, blend_a)
+			# 普通格挡吃招时播一段短促举盾受击后仰，随后平滑回到持续举盾 Idle_Shield。
+			if block_hit_timer > 0.0:
+				if anim_block_hit_seq != block_hit_seq:
+					anim_block_hit_seq = block_hit_seq
+					if view.has("Shield_OneShot"):
+						view.play_timed("Shield_OneShot", [0.0, 0.38], [0.24], 0.04)
+					else:
+						view.play_once("Hit_Chest", 0.24, 0.04)
+			elif view.current() != "Idle_Shield":
+				view.play("Idle_Shield", 1.0, 0.10)
 		St.DRINK:
 			if view.current() != "M2M_Consume Item":
-				view.play_timed("M2M_Consume Item", [0.7, 1.7, 2.6], [float(ConfigDB.p("potionDuration", 0.9)) * 0.7, float(ConfigDB.p("potionDuration", 0.9)) * 0.55], blend_a)
+				var dur := float(ConfigDB.p("potionDuration", 0.9))
+				var heal_at := float(ConfigDB.p("potionHealAt", 0.5))
+				# 1.7s 为举杯到嘴边瞬间，精确对齐回血判定时刻。
+				view.play_timed("M2M_Consume Item", [0.7, 1.7, 2.6], [maxf(heal_at, 0.1), maxf(dur - heal_at, 0.15)], blend_a)
 		St.BREAK:
 			if view.current() != "Sword_Dash":
 				view.play_once("Sword_Dash", float(ConfigDB.p("breakDashMaxTime", 0.8)) + 0.15, blend_a, 0.15)
 		St.STUN:
-			if view.current() != "Hit_Knockback" and view.current() != "Hit_Chest" and view.current() != "Hit_Head":
+			if anim_stun_seq != stun_seq or (view.current() != "Hit_Knockback" and view.current() != "Hit_Chest" and view.current() != "Hit_Head"):
+				anim_stun_seq = stun_seq
 				# 受击用站立后仰，不用会把人打倒在地的 Hit_Knockback。
 				var hit_anim := "Hit_Chest" if view.has("Hit_Chest") else "Hit_Head"
 				view.play_once(hit_anim, maxf(stun_timer, 0.28), blend_a)
@@ -627,3 +748,16 @@ func is_attack_windup() -> bool:
 
 func dodge_evaded_recently() -> bool:
 	return is_invulnerable()
+
+## 供主场景驱动贴合剑刃的刀光轨迹。
+func slash_trail_state() -> Dictionary:
+	if state == St.ATTACK:
+		var c := _combo()
+		var rec := float(c.get("recover", 0.26))
+		var active_now := attack_phase == "active" or (attack_phase == "windup" and phase_timer <= 0.095) or (attack_phase == "recover" and phase_timer >= rec - 0.11)
+		return { "active": active_now, "heavy": combo_index == 2, "break": false }
+	if state == St.MOVE and break_finish_timer > 0.15:
+		return { "active": true, "heavy": true, "break": true }
+	if state == St.BREAK:
+		return { "active": true, "heavy": true, "break": true }
+	return { "active": false, "heavy": false, "break": false }

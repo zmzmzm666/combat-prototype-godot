@@ -27,8 +27,10 @@ var hold_at_end: bool = true
 var freeze_left: float = 0.0
 var frozen: bool = false
 
-var tint_strength_scale: float = 0.55
-var tint_albedo_mix: float = 0.38
+var tint_strength_scale: float = 0.16
+var tint_albedo_mix: float = 0.18
+var _prop_mats: Dictionary = {}
+var _prop_base_colors: Dictionary = {}
 
 func setup(scene_path: String, scale_factor: float = 1.0, body_tint: Color = Color(1, 1, 1, 0)) -> void:
 	var packed: PackedScene = load(scene_path)
@@ -73,7 +75,7 @@ func setup(scene_path: String, scale_factor: float = 1.0, body_tint: Color = Col
 
 
 const M2M_DIR := "res://assets/anim/mesh2motion"
-const M2M_LOOP := ["Strafe_left", "Strafe_right", "Walk_Backwards", "Kneeling Tired", "Tired Hunched", "Idle Hurt", "Fighting Idle", "Idle_Sword", "Weapon_Block"]
+const M2M_LOOP := ["Strafe_left", "Strafe_right", "Walk_Backwards", "Kneeling Tired", "Tired Hunched", "Idle Hurt", "Fighting Idle", "Idle_Sword", "Weapon_Block", "Power Up"]
 
 ## Mesh2Motion（CC0）与当前角色同名骨架，但静止姿势略有差别，且 head 为小写。
 ## 旋转按「相对源静止姿势的变化」套到目标静止姿势上；位移只保留骨盆，并按静止高度比例缩放。
@@ -279,19 +281,83 @@ func attach_prop(path: String, bone: String, scale_factor: float = 1.0, offset: 
 	# 剑改为不受光照和阴影影响，保留原贴图。
 	if prop_key == "sword":
 		_make_unshaded(p)
+	# Boss 的剑若也改成深钢色，快刀接触帧会变成压在玩家身上的一块深色板，刀形看不清。
+	# Boss 剑保留原贴图，只关光照和投影。
+	if prop_key == "boss_sword":
+		_make_unshaded(p, Color.WHITE, true)
+	# 侧移时左手圆盾正对镜头，浅色盾面会糊成一块发白的团。
+	# 改成不受光照的木色，并关掉盾的投影，让盾的圆边能看清。
+	if prop_key == "shield":
+		_make_unshaded(p, Color(0.42, 0.36, 0.28))
+	_cache_prop_materials(prop_key, p)
 	return p
 
-func _make_unshaded(n: Node) -> void:
+func _cache_prop_materials(key: String, n: Node) -> void:
+	var mats: Array = []
+	var cols: Array = []
+	_collect_prop_mats(n, mats, cols)
+	_prop_mats[key] = mats
+	_prop_base_colors[key] = cols
+
+func _collect_prop_mats(n: Node, mats: Array, cols: Array) -> void:
 	if n is MeshInstance3D:
 		var mi := n as MeshInstance3D
+		for s in range(mi.mesh.get_surface_count()):
+			var mat := mi.get_surface_override_material(s)
+			if mat == null:
+				mat = mi.get_active_material(s)
+			if mat is BaseMaterial3D:
+				var bm := mat as BaseMaterial3D
+				mats.append(bm)
+				cols.append(bm.albedo_color)
+	for c in n.get_children():
+		_collect_prop_mats(c, mats, cols)
+
+## 武器剑身发光：高辨识度招式信号集中在剑刃，不把角色本体染成纯色塑料。
+func set_prop_glow(key: String, color: Color, strength: float) -> void:
+	if not _prop_mats.has(key):
+		return
+	var mats: Array = _prop_mats[key]
+	var cols: Array = _prop_base_colors[key]
+	var k := clampf(strength, 0.0, 1.5)
+	for i in range(mats.size()):
+		var bm: BaseMaterial3D = mats[i]
+		var base_col: Color = cols[i]
+		if k <= 0.01:
+			bm.albedo_color = base_col
+			bm.emission_enabled = false
+		else:
+			var boost := 1.0 + k * 0.75
+			var target := Color(color.r * boost, color.g * boost, color.b * boost, base_col.a)
+			bm.albedo_color = base_col.lerp(target, clampf(k * 0.72, 0.0, 0.90))
+			if bm.shading_mode != BaseMaterial3D.SHADING_MODE_UNSHADED:
+				bm.emission_enabled = true
+				bm.emission = color
+				bm.emission_energy_multiplier = k * 1.4
+
+func clear_prop_glow(key: String) -> void:
+	set_prop_glow(key, Color.WHITE, 0.0)
+
+func _make_unshaded(n: Node, col: Color = Color(0.20, 0.22, 0.26), keep_texture: bool = false) -> void:
+	if n is MeshInstance3D:
+		var mi := n as MeshInstance3D
+		mi.lod_bias = 128.0
 		for s in range(mi.mesh.get_surface_count()):
 			var mat := mi.get_active_material(s)
 			if mat is BaseMaterial3D:
 				var bm := (mat as BaseMaterial3D).duplicate()
 				bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				bm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+				# 剑的图集是灰渐变。侧移时剑横过来，浅色纯色剑身会变成一块发虚的浅灰。
+				# 改成深钢色，横过来时轮廓仍能和地面、距离环分开。
+				if not keep_texture:
+					bm.albedo_texture = null
+					bm.albedo_color = col
 				mi.set_surface_override_material(s, bm)
+				# 侧移时横过来的剑会在地上投出一条发虚的长影，看起来像剑本身糊掉。
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for c in n.get_children():
-		_make_unshaded(c)
+		_make_unshaded(c, col, keep_texture)
 
 ## 外观调色：把所有表面的 albedo 乘上 mult（可大于 1 提亮），再按 mix 比例混向 tint。只改外观。
 func recolor(mult: Color, tint: Color = Color.WHITE, mix: float = 0.0) -> void:
@@ -309,6 +375,19 @@ func recolor(mult: Color, tint: Color = Color.WHITE, mix: float = 0.0) -> void:
 func set_prop_visible(key: String, v: bool) -> void:
 	if props.has(key):
 		(props[key] as Node3D).visible = v
+
+## 返回挂点道具上两个局部点在世界空间中的实时位置（用于贴合剑刃的刀光轨迹）。
+func get_prop_world_points(key: String, local_a: Vector3, local_b: Vector3) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	if not props.has(key):
+		return out
+	var p: Node3D = props[key]
+	if not is_instance_valid(p) or not p.visible:
+		return out
+	var xf := p.global_transform
+	out.append(xf * local_a)
+	out.append(xf * local_b)
+	return out
 
 ## 循环动作（待机、走、跑）。同一动作正在播时不重播。
 func play(name: String, speed: float = 1.0, blend: float = 0.18) -> void:
@@ -332,8 +411,7 @@ func play_once(name: String, duration: float = -1.0, blend: float = 0.1, from: f
 	segments.clear()
 	anim.speed_scale = speed
 	anim.play(name, blend)
-	if from > 0.0:
-		anim.seek(from, true)
+	anim.seek(from, true)
 
 ## 分段播放：pts 为动画时间点，durs 为相邻两点之间希望占用的实际秒数。
 ## 例：pts=[0, 接触帧, 结尾]，durs=[前摇时长, 判定+后摇时长]，让挥砍接触帧正好落在判定开始。
@@ -431,6 +509,15 @@ func _process(delta: float) -> void:
 			# speed_scale 为 0 时 advance 仍安全，姿势保持。
 			if anim.speed_scale != 0.0 or not hold_at_end:
 				anim.advance(delta)
+				# 结束检查在 advance 之前，非循环动作会先越过目标帧，下一帧再被拉回。
+				# 快刀前摇因此会先冲过接触 0.20，判定帧再弹回接触姿势。推进后立刻停在终点。
+				if hold_at_end and not segments.is_empty() and anim.current_animation != "":
+					var end_t: float = float(segments[segments.size() - 1][0])
+					var looping := anim.get_animation(anim.current_animation).loop_mode != Animation.LOOP_NONE
+					if not looping and seg_index >= segments.size() - 1 and anim.current_animation_position > end_t:
+						segments.clear()
+						anim.speed_scale = 0.0
+						anim.seek(minf(end_t, anim.current_animation_length), true)
 			elif anim.is_playing():
 				# 保持激活，但不往前走时间。
 				pass
@@ -462,13 +549,15 @@ func _apply() -> void:
 				continue
 			var bm := mat as BaseMaterial3D
 			if flash_timer > 0.0:
+				# 克制的短促受击/状态微光：保留铠甲明暗与立体层次，不再洗成死白纸片。
+				var decay := pow(clampf(flash_timer / flash_duration, 0.0, 1.0), 1.35)
 				bm.emission_enabled = true
 				bm.emission = flash_color
-				bm.emission_energy_multiplier = flash_energy * clampf(flash_timer / flash_duration, 0.25, 1.0)
+				bm.emission_energy_multiplier = minf(flash_energy * 0.42, 0.62) * decay
 			elif tint.a > 0.0:
-				# 提示色：叠一层颜色并轻微发光，保留明暗与姿势轮廓。
+				# 本体仅留极克制的轮廓气氛提亮，主预警信号交给剑身发光。
 				bm.emission_enabled = true
 				bm.emission = Color(tint.r, tint.g, tint.b)
-				bm.emission_energy_multiplier = tint.a * tint_strength_scale
+				bm.emission_energy_multiplier = minf(tint.a * tint_strength_scale, 0.26)
 			else:
 				bm.emission_enabled = false

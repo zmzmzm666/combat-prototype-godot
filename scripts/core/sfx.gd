@@ -8,6 +8,7 @@ var muted: bool = false
 var _streams: Dictionary = {}
 var _players: Array[AudioStreamPlayer] = []
 var _next: int = 0
+var _last_play_ms: Dictionary = {}
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -29,15 +30,22 @@ func toggle_muted() -> void:
 	muted = not muted
 	AudioServer.set_bus_mute(AudioServer.get_bus_index("Master"), muted)
 
-func play(key: String) -> void:
+func play(key: String, pitch_mul: float = 1.0, volume_add: float = 0.0) -> void:
 	if not _streams.has(key) or _players.is_empty():
 		return
 	var sounds: Dictionary = cfg.get("sounds", {})
 	var s: Dictionary = sounds.get(key, {})
+	var min_iv := float(s.get("minInterval", 0.0))
+	var now_ms := Time.get_ticks_msec()
+	if min_iv > 0.0 and _last_play_ms.has(key):
+		if float(now_ms - int(_last_play_ms[key])) < min_iv * 1000.0:
+			return
+	_last_play_ms[key] = now_ms
 	var pl := _players[_next]
 	_next = (_next + 1) % _players.size()
 	pl.stream = _streams[key]
 	pl.volume_db = float(s.get("volumeDb", 0.0))
 	var variation := float(s.get("pitchVariation", 0.0))
-	pl.pitch_scale = 1.0 + randf_range(-variation, variation)
+	pl.pitch_scale = (1.0 + randf_range(-variation, variation)) * pitch_mul
+	pl.volume_db += volume_add
 	pl.play()

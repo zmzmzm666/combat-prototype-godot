@@ -1,6 +1,6 @@
 {
   "_说明": "竞技场与镜头。",
-  "radius": 15,
+  "radius": 20,
   "cameraDistance": 5.2,
   "cameraHeight": 2.7,
   "cameraLookHeight": 1.35,

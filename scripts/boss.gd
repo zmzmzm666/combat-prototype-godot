@@ -23,6 +23,10 @@ var slow_dir: Vector3 = Vector3.FORWARD
 var slow_hit_done: bool = false
 var slow_pose_held: bool = false
 var slow_arrive_t: float = 0.0
+var slow_hit_hold: float = 0.0
+var slow_follow_started: bool = false
+var react_timer: float = 0.0
+var was_output: bool = false
 
 # fast
 var fast_hits: int = 2
@@ -49,7 +53,7 @@ func setup(g: Node) -> void:
 	view.setup("res://assets/models/outfits/Female_Ranger.gltf", float(ConfigDB.f("bossScale", 1.25)), Color(float(bt[0]), float(bt[1]), float(bt[2]), float(bt[3])))
 	# 保留 Ranger 深绿兜帽，但整体提亮，避免在暗背景里轮廓发黑。
 	view.recolor(Color(2.2, 2.3, 2.1))
-	view.attach_prop("res://assets/models/sword_1handed.gltf", "hand_r", float(ConfigDB.f("bossSwordScale", 0.8)), Transform3D(Basis.from_euler(Vector3(deg_to_rad(90), deg_to_rad(90), 0)), Vector3.ZERO), "sword")
+	view.attach_prop("res://assets/models/sword_1handed.gltf", "hand_r", float(ConfigDB.f("bossSwordScale", 0.8)), Transform3D(Basis.from_euler(Vector3(deg_to_rad(90), deg_to_rad(90), 0)), Vector3.ZERO), "boss_sword")
 	var shape := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = float(ConfigDB.b("radius", 0.8))
@@ -80,6 +84,8 @@ func _physics_process(delta: float) -> void:
 		return
 	velocity.x = 0.0
 	velocity.z = 0.0
+	if react_timer > 0.0:
+		react_timer = maxf(0.0, react_timer - delta)
 	match state:
 		St.IDLE, St.DECIDE:
 			_update_idle(delta)
@@ -131,10 +137,15 @@ func _update_idle(delta: float) -> void:
 		var away := -to_p.normalized()
 		velocity.x = away.x * speed * 0.7
 		velocity.z = away.z * speed * 0.7
-	elif d > pref + 1.6:
+	elif d > pref + 0.4:
 		var toward := to_p.normalized()
-		velocity.x = toward.x * speed * 0.6
-		velocity.z = toward.z * speed * 0.6
+		# 玩家拉开时靠近要快过走路，并接近疾跑，避免只跑就能无代价甩开。
+		var chase := speed * 1.25
+		# 拉开后待机追击略快于玩家疾跑，避免只跑就把间距维持在远处。
+		if d > pref + 0.4:
+			chase = maxf(chase, float(ConfigDB.p("sprintSpeed", 7.6)) * 1.08)
+		velocity.x = toward.x * chase
+		velocity.z = toward.z * chase
 	if timer <= 0.0:
 		_choose_move()
 
@@ -203,8 +214,22 @@ func _start_slow() -> void:
 	slow_arrive_t = 0.0
 	game.move_banner("慢刀" + ("（延迟）" if slow_long else ""), Color(1.0, 0.45, 0.2))
 
+
+## 拉开距离时朝玩家靠近。只改追击速度，不改招式判定距离和伤害。
+func _chase_player(min_gap: float, speed: float) -> void:
+	var to_p: Vector3 = game.player.global_position - global_position
+	to_p.y = 0.0
+	if to_p.length() <= min_gap:
+		return
+	var dir := to_p.normalized()
+	velocity.x = dir.x * speed
+	velocity.z = dir.z * speed
+
 func _update_slow_windup(delta: float) -> void:
 	timer -= delta
+	# 前摇站桩会让正在拉开的玩家把距离拉开。远处时边蓄势边靠近。
+	# 0.85 倍疾跑慢于玩家疾跑，慢刀前摇期间间距会被拉开。改成略快于疾跑，只改接近速度。
+	_chase_player(3.2, float(ConfigDB.p("sprintSpeed", 7.6)) * 1.05)
 	if timer <= 0.0:
 		state = St.SLOW_DASH
 		var s: Dictionary = ConfigDB.b("slow", {})
@@ -213,6 +238,8 @@ func _update_slow_windup(delta: float) -> void:
 		to_p.y = 0.0
 		slow_dir = to_p.normalized() if to_p.length() > 0.01 else Vector3.FORWARD
 		slow_hit_done = false
+		slow_hit_hold = 0.0
+		slow_follow_started = false
 
 func _update_slow_dash(delta: float) -> void:
 	var s: Dictionary = ConfigDB.b("slow", {})
@@ -228,15 +255,30 @@ func _update_slow_dash(delta: float) -> void:
 	timer -= delta
 	if not slow_hit_done and dist_to_player() <= hit_range:
 		slow_hit_done = true
+		slow_hit_hold = 0.08
+		slow_follow_started = false
 		velocity.x = 0.0
 		velocity.z = 0.0
 		var result: String = game.player.receive_boss_attack("slow", float(s.get("damage", 22)) * _damage_mult(), false)
-		Sfx.play("slam")
+		# 判定这一帧把下劈停在接触姿势 0.52，避免近距离时刀已经越过落点。
+		if view != null:
+			view.scrub("Sword_Attack", 0.52)
+		# 完美闪避没有挨到这一刀。落地重击会盖住成功提示音，所以这一下不播 slam。
+		if result != "perfect_dodge":
+			Sfx.play("slam")
 		if result == "perfect_dodge":
 			game.on_response_success("slow")
 			return
 		else:
 			game.on_response_fail("slow")
+	elif slow_hit_done:
+		# 接触帧短暂保留（配合 hitstop）后顺畅播完下劈收势 0.52->0.78，不再僵直定格到 dash 结束。
+		if slow_hit_hold > 0.0:
+			slow_hit_hold -= delta
+		elif not slow_follow_started and timer > 0.02:
+			slow_follow_started = true
+			if view != null:
+				view.play_timed("Sword_Attack", [0.52, 0.78], [maxf(timer, 0.08)], 0.0)
 	if timer <= 0.0:
 		if not slow_hit_done:
 			game.on_response_fail("slow")
@@ -259,13 +301,21 @@ func _start_fast() -> void:
 func _update_fast_windup(delta: float) -> void:
 	timer -= delta
 	var f: Dictionary = ConfigDB.b("fast", {})
-	# 小幅逼近
+	# 前摇期间追进快刀距离。远处或玩家正在拉开时加快逼近，减少原地空挥。
 	var to_p: Vector3 = game.player.global_position - global_position
 	to_p.y = 0.0
-	if to_p.length() > 2.2:
+	var gap := to_p.length()
+	if gap > 2.2:
 		var dir := to_p.normalized()
-		velocity.x = dir.x * float(f.get("lungeSpeed", 5)) * 0.5
-		velocity.z = dir.z * float(f.get("lungeSpeed", 5)) * 0.5
+		var approach := float(f.get("lungeSpeed", 5)) * 0.5
+		if gap > 3.4:
+			approach = maxf(approach, float(ConfigDB.p("sprintSpeed", 7.6)) + 1.6)
+		# 玩家直线疾跑拉开时，前摇结束仍可能停在快刀判定距离外，第一下空挥。
+		# 只提高远处前摇的接近速度，不改判定距离和伤害。
+		if gap > 5.2:
+			approach = maxf(approach, float(ConfigDB.p("sprintSpeed", 7.6)) + 3.2)
+		velocity.x = dir.x * approach
+		velocity.z = dir.z * approach
 	if timer <= 0.0:
 		state = St.FAST_COMBO
 		fast_interval = float(f.get("hitInterval", 0.62)) / _berserk_speed()
@@ -274,6 +324,17 @@ func _update_fast_windup(delta: float) -> void:
 
 func _update_fast(delta: float) -> void:
 	var f: Dictionary = ConfigDB.b("fast", {})
+	# 连段中若玩家已经跑出贴身距离，继续跟上，避免快刀原地空挥。
+	var to_p: Vector3 = game.player.global_position - global_position
+	to_p.y = 0.0
+	var gap := to_p.length()
+	if gap > 2.6:
+		var dir := to_p.normalized()
+		var approach := float(ConfigDB.p("sprintSpeed", 7.6)) + 1.2
+		if gap > float(f.get("hitRange", 3.0)):
+			approach += 2.0
+		velocity.x = dir.x * approach
+		velocity.z = dir.z * approach
 	_tick_fast_swing(delta)
 	timer -= delta
 	if timer > 0.0:
@@ -292,6 +353,12 @@ func _update_fast(delta: float) -> void:
 
 func _fast_hit() -> void:
 	var f: Dictionary = ConfigDB.b("fast", {})
+	# 这一刀的接触姿势要留到判定这一帧画出来。
+	fast_contact_hold = true
+	fast_contact_hold_name = _swing_for(fast_index)
+	fast_contact_hold_time = _swing_contact(fast_index)
+	# 接触姿势多留约 5 帧，避免下一帧立刻切到下一刀起手，接触帧看不见。
+	fast_contact_hold_left = 0.08
 	# 先结算本击，再按（可能已放慢的）间隔排队下一挥，避免精防后动画提前播完、判定还在打。
 	if dist_to_player() > float(f.get("hitRange", 3.0)):
 		# 闪避会把玩家带出范围：只要闪避时机正确，仍算完美闪避
@@ -311,7 +378,7 @@ func _fast_hit() -> void:
 		fast_slowed = true
 		fast_interval = float(f.get("slowedHitInterval", 0.95)) / _berserk_speed()
 		game.popup("精准防御！动作放慢", Color(1.0, 0.95, 0.4), global_position + Vector3(0, 3.2, 0))
-		view.flash(Color(1.0, 0.95, 0.5), 0.25)
+		view.flash(Color(1.0, 0.95, 0.5), 0.16, 0.32)
 	elif result == "perfect_parry":
 		game.popup("精准防御", Color(1.0, 0.95, 0.4), game.player.global_position)
 	elif result == "perfect_dodge":
@@ -337,39 +404,111 @@ func _queue_next_fast_swing() -> void:
 	# 不用极短的停顿段，避免一帧跨过去后提前挥完，再弹回起手。
 	fast_swing_driving = true
 	fast_swing_elapsed = 0.0
+	swing_blend_ready = false
 	fast_swing_gap = maxf(gap, 0.2)
-	_drive_fast_swing()
+	# 命中当帧先留在这一刀的接触姿势，下一帧再从起手抬剑。
+	# 立刻 scrub 到下一刀起点，会让判定发生时刀已经回到起手。
+	if not fast_contact_hold:
+		_drive_fast_swing()
 
 func _tick_fast_swing(delta: float) -> void:
 	if not fast_swing_driving:
+		return
+	# 接触保留期间不推进下一刀的时间，保留结束后从下一刀起点重新抬剑。
+	if fast_contact_hold or fast_contact_hold_left > 0.0:
 		return
 	fast_swing_elapsed += delta
 	_drive_fast_swing()
 
 ## 下一刀从当前击结算后开始，到下一次判定时到达接触帧，然后停在接触姿势，不弹回起手。
+
+func _drive_fast_recover_follow(_delta: float) -> void:
+	# A 在接触 0.20 之后会突然抬到头顶，顺着播会弹一下。
+	# 接触保留结束后从当前接触姿势混到 Sword_Idle。
+	fast_recover_follow = false
+	view.play("Sword_Idle", 1.0, 0.28)
+
+
+func _capture_bone_pose() -> Array:
+	var sk: Skeleton3D = view.skeleton
+	var out: Array = []
+	if sk == null:
+		return out
+	for i in range(sk.get_bone_count()):
+		out.append([sk.get_bone_pose_position(i), sk.get_bone_pose_rotation(i), sk.get_bone_pose_scale(i)])
+	return out
+
+func _apply_bone_lerp(u: float) -> void:
+	var sk: Skeleton3D = view.skeleton
+	if sk == null or swing_blend_from.is_empty() or swing_blend_to.size() != swing_blend_from.size():
+		return
+	var k := clampf(u, 0.0, 1.0)
+	for i in range(sk.get_bone_count()):
+		var pa: Vector3 = swing_blend_from[i][0]
+		var pb: Vector3 = swing_blend_to[i][0]
+		var ra: Quaternion = swing_blend_from[i][1]
+		var rb: Quaternion = swing_blend_to[i][1]
+		var sa: Vector3 = swing_blend_from[i][2]
+		var sb: Vector3 = swing_blend_to[i][2]
+		sk.set_bone_pose_position(i, pa.lerp(pb, k))
+		sk.set_bone_pose_rotation(i, ra.slerp(rb, k))
+		sk.set_bone_pose_scale(i, sa.lerp(sb, k))
+
 func _drive_fast_swing() -> void:
 	if view == null or next_swing_name == "":
 		return
-	var gap := fast_swing_gap
+	# 接触保留约占 0.08 秒。保留结束后先顺着这一刀收到举剑，再经收势把剑放回身侧站姿（收到 0.84；停在 0.62 时剑还举着，切回起手会跳一下），然后抬下一刀。
+	# 直接跳回起手站姿会从接触姿势弹一下。
+	var span := maxf(fast_swing_gap - 0.08, 0.24)
 	var contact := next_swing_contact
-	var raise_pt := minf(contact * 0.55, maxf(contact - 0.04, 0.02))
-	var raise_dur := minf(0.12, gap * 0.22)
-	var swing_dur := minf(0.22, gap * 0.36)
-	var hold_end := maxf(gap - swing_dur, raise_dur)
-	var t := 0.0
-	if fast_swing_elapsed <= raise_dur:
-		t = raise_pt * clampf(fast_swing_elapsed / maxf(raise_dur, 0.01), 0.0, 1.0)
-	elif fast_swing_elapsed <= hold_end:
-		t = raise_pt
-	elif fast_swing_elapsed < gap:
-		var u := (fast_swing_elapsed - hold_end) / maxf(gap - hold_end, 0.01)
+	var raise_pt := 0.12
+	var follow_end := 0.36
+	var follow_dur := minf(0.09, span * 0.18)
+	var rec_dur := minf(0.14, span * 0.26)
+	var rest_start := follow_dur + rec_dur
+	if rest_start > span - 0.16:
+		rest_start = maxf(span - 0.16, 0.08)
+		follow_dur = rest_start * 0.42
+		rec_dur = rest_start - follow_dur
+	# 接触后继续播 A 会在 0.20 之后突然抬剑。改成从接触姿势直接混到下一刀的举剑 0.12。
+	var blend_dur := minf(0.20, span * 0.40)
+	if fast_swing_elapsed <= blend_dur:
+		if not swing_blend_ready:
+			swing_blend_from = _capture_bone_pose()
+			view.scrub(next_swing_name, raise_pt)
+			swing_blend_to = _capture_bone_pose()
+			swing_blend_ready = true
+		var u := clampf(fast_swing_elapsed / maxf(blend_dur, 0.01), 0.0, 1.0)
+		_apply_bone_lerp(u)
+		return
+	swing_blend_ready = false
+	# 混合结束时已经在举剑 0.12。后面只停一下，再挥到接触，不再从站姿重新抬。
+	var local := fast_swing_elapsed - blend_dur
+	var remain := maxf(span - blend_dur, 0.12)
+	var hold_pause := minf(0.08, remain * 0.22)
+	var swing_start := hold_pause
+	if swing_start > remain - 0.08:
+		swing_start = maxf(remain - 0.08, 0.0)
+	var t := raise_pt
+	if local > swing_start and local < remain:
+		var u := (local - swing_start) / maxf(remain - swing_start, 0.01)
 		t = lerpf(raise_pt, contact, clampf(u, 0.0, 1.0))
-	else:
+	elif local >= remain:
 		t = contact
 	view.scrub(next_swing_name, t)
 
+var fast_contact_hold: bool = false
+var fast_contact_hold_left: float = 0.0
+var fast_contact_hold_name: String = ""
+var fast_contact_hold_time: float = 0.25
 var fast_swing_driving: bool = false
+# 第三下接触保留结束后，顺着收势回到站姿，避免停在接触姿势或直接弹回待机。
+var fast_recover_follow: bool = false
+var fast_recover_follow_t: float = 0.0
 var fast_swing_elapsed: float = 0.0
+var swing_blend_ready: bool = false
+var swing_blend_from: Array = []
+var swing_blend_to: Array = []
 var fast_swing_gap: float = 0.6
 
 var next_swing_delay: float = -1.0
@@ -389,6 +528,8 @@ func _end_fast() -> void:
 		return
 	game.on_response_fail("fast")
 	state = St.FAST_RECOVER
+	fast_recover_follow = true
+	fast_recover_follow_t = 0.0
 	var f: Dictionary = ConfigDB.b("fast", {})
 	timer = float(f.get("recover", 0.8))
 	_finish_move_count()
@@ -404,6 +545,8 @@ func _start_charge() -> void:
 
 func _update_charge(delta: float) -> void:
 	timer -= delta
+	# 蓄力时间不变；玩家跑远时蓄力期间也跟上去，避免站着看玩家脱离。
+	_chase_player(3.6, float(ConfigDB.p("sprintSpeed", 7.6)) * 1.12)
 	if timer <= 0.0:
 		# 未打断：狂暴接下来两招
 		berserk_left = int(ConfigDB.b("berserkMoves", 2)) + 1  # 本招结束时会减 1，所以 +1
@@ -421,6 +564,10 @@ func add_interrupt(amount: float) -> bool:
 	var c: Dictionary = ConfigDB.b("charge", {})
 	if interrupt >= float(c.get("interruptMax", 100)):
 		interrupt = float(c.get("interruptMax", 100))
+		view.flash(Color(0.85, 0.6, 1.0), 0.28, 1.2)
+		view.play_once("Hit_Chest" if view.has("Hit_Chest") else "Hit_Head", 0.34, 0.05)
+		react_timer = 0.30
+		visual_key = "react"
 		game.on_response_success("charge")
 		return true
 	return false
@@ -484,6 +631,7 @@ func _update_reposition(delta: float) -> void:
 
 func enter_output() -> void:
 	state = St.OUTPUT
+	was_output = true
 	current_move = ""
 	view.flash(Color(0.6, 0.8, 1.0), 0.3)
 
@@ -498,6 +646,8 @@ func interrupt_by_break() -> void:
 
 func _countdown_to_idle(delta: float) -> void:
 	timer -= delta
+	# 收招追击原先慢于玩家疾跑，收招期间会被拉开。略快于疾跑，不改判定。
+	_chase_player(3.8, float(ConfigDB.p("sprintSpeed", 7.6)) * 1.06)
 	if timer <= 0.0:
 		last_move = current_move
 		state = St.IDLE
@@ -511,7 +661,7 @@ func take_damage(amount: float) -> void:
 	if state == St.DEAD:
 		return
 	hp -= amount
-	view.flash(Color(1, 1, 1), 0.1)
+	view.flash(Color(1.0, 0.94, 0.82), 0.09, 0.85)
 	if hp <= 0.0:
 		hp = 0.0
 		state = St.DEAD
@@ -547,10 +697,12 @@ func _locked_locomotion() -> String:
 	return "Jog_Fwd"
 
 func _swing_for(i: int) -> String:
-	return "Sword_Regular_A" if i % 2 == 0 else "Sword_Regular_B"
+	# Sword_Regular_B 全程刀身竖着，命中帧刀碰不到玩家。快刀三下都用能落到玩家身上的 A。
+	return "Sword_Regular_A"
 
 func _swing_contact(i: int) -> float:
-	return 0.25 if i % 2 == 0 else 0.27
+	# 侧视核对：A 在 0.20 刀还垂在 Boss 身侧，0.24 刀才横着伸向玩家。0.28 已经抬起。
+	return 0.24
 
 ## 只在进入新状态时切换动作，避免每帧重播打断混合。
 func _update_visual() -> void:
@@ -563,11 +715,19 @@ func _update_visual() -> void:
 	var key := ""
 	match state:
 		St.IDLE, St.DECIDE, St.REPOSITION:
-			var sp := Vector2(velocity.x, velocity.z).length()
-			var loco := _locked_locomotion() if sp > 0.3 else "Sword_Idle"
-			key = loco
-			if key != visual_key:
-				view.play(loco, 1.05 if loco != "Sword_Idle" else 1.0, blend)
+			if react_timer > 0.0 and visual_key == "react":
+				key = "react"
+			else:
+				var sp := Vector2(velocity.x, velocity.z).length()
+				var loco := _locked_locomotion() if sp > 0.3 else "Sword_Idle"
+				if loco == "Jog_Fwd" and sp > 5.5:
+					loco = "Sprint"
+				key = loco
+				if key != visual_key:
+					var anim_sp := clampf(sp / 4.2, 0.9, 1.35) if loco != "Sword_Idle" else 1.0
+					var b_use := 0.24 if was_output else blend
+					was_output = false
+					view.play(loco, anim_sp, b_use)
 		St.SLOW_WINDUP:
 			key = "slow_windup"
 			# 慢刀三段可读：抬手 → 过顶停顿（反应窗口）→ 突进下劈。
@@ -600,35 +760,58 @@ func _update_visual() -> void:
 				var need := maxf(dist_to_player() - hit_range, 0.0)
 				var arrive_t := clampf(need / maxf(dash_speed, 0.01), dash * 0.12, dash * 0.88)
 				slow_arrive_t = arrive_t
-				# 0.40 时刀还横在身前；真正下劈到位约在 0.52。到达攻击距离时对齐这一帧。
-				view.play_timed("Sword_Attack", [0.27, 0.52, 0.78], [arrive_t, maxf(dash - arrive_t, 0.05)], 0.0)
+				# 命中检查在 move_and_slide 之前，进入攻击距离的下一物理帧才结算。
+				# 下劈接触帧对准这一次结算，而不是提前一帧的到达。
+				var contact_at := minf(arrive_t + get_physics_process_delta_time(), maxf(dash - 0.02, arrive_t))
+				# 0.40 时刀还横在身前；真正下劈到位约在 0.52。
+				view.play_timed("Sword_Attack", [0.27, 0.52, 0.78], [contact_at, maxf(dash - contact_at, 0.05)], 0.0)
 			tint = Color(1.0, 0.22, 0.06)
 			strength = 1.0
 		St.SLOW_RECOVER, St.FAST_RECOVER, St.CHARGE_RECOVER:
-			key = "recover"
-			if key != visual_key:
-				view.play("Sword_Idle", 1.0, blend)
+			if react_timer > 0.0 and visual_key == "react":
+				key = "react"
+			else:
+				var sp := Vector2(velocity.x, velocity.z).length()
+				var can_loco := not fast_contact_hold and fast_contact_hold_left <= 0.0 and not fast_recover_follow
+				if can_loco and sp > 0.3:
+					var loco := _locked_locomotion()
+					if loco == "Jog_Fwd" and sp > 5.5:
+						loco = "Sprint"
+					key = "recover_" + loco
+					if key != visual_key:
+						view.play(loco, clampf(sp / 4.2, 0.9, 1.35), blend)
+				else:
+					key = "recover"
+					if key != visual_key:
+						view.play("Sword_Idle", 1.0, blend)
 		St.FAST_WINDUP:
 			key = "fast_windup"
 			if key != visual_key:
 				var fw := timer
 				# 快刀前摇：先侧身举剑，末段开始挥出，接触帧对准第一下判定
-				view.play_timed("Sword_Regular_A", [0.0, 0.12, 0.25], [maxf(fw - 0.12, 0.05), 0.12], blend_a)
+				view.play_timed("Sword_Regular_A", [0.0, 0.12, 0.24], [maxf(fw - 0.12, 0.05), 0.12], blend_a)
 			tint = Color(1.0, 0.88, 0.12)
 			strength = 1.0
 		St.FAST_COMBO:
 			key = "fast_combo"
-			# 下一刀在 _queue_next_fast_swing 里立刻起手；这里不再回贴上一刀末势。
-			if fast_swing_driving:
-				_drive_fast_swing()
+			# 下一刀的骨骼推进已在 _update_fast -> _tick_fast_swing 中统一驱动，
+			# 不在此重复调用，避免接触保留期内提前触发骨骼混合采样。
 			tint = Color(1.0, 0.92, 0.25) if fast_slowed else Color(1.0, 0.85, 0.2)
-			strength = 0.75 if fast_slowed else 0.55
+			# 连段里黄色提示会把身体和刀身冲淡。前摇仍保持亮黄，接触阶段降低叠色，方便看清刀有没有打到。
+			strength = 0.32 if fast_slowed else 0.22
 		St.CHARGE:
-			key = "charge"
-			if key != visual_key:
-				view.play("M2M_Power Up", 1.0, blend)
-			tint = Color(0.62, 0.28, 1.0)
-			strength = 1.0
+			var csp := Vector2(velocity.x, velocity.z).length()
+			if csp > 0.3:
+				var cloco := "Sprint" if csp > 5.5 else "Jog_Fwd"
+				key = "charge_" + cloco
+				if key != visual_key:
+					view.play(cloco, clampf(csp / 4.2, 0.95, 1.35), blend)
+			else:
+				key = "charge_idle"
+				if key != visual_key:
+					view.play("M2M_Power Up", 0.95, blend)
+			tint = Color(0.65, 0.28, 1.0)
+			strength = 1.05
 		St.RETREAT:
 			key = "retreat"
 			if key != visual_key:
@@ -645,16 +828,41 @@ func _update_visual() -> void:
 			key = "dead"
 			if key != visual_key:
 				view.play_once("Death01", 1.8, blend)
+	if fast_contact_hold and view != null and fast_contact_hold_name != "":
+		view.scrub(fast_contact_hold_name, fast_contact_hold_time)
+		fast_contact_hold = false
+	elif fast_contact_hold_left > 0.0 and view != null and fast_contact_hold_name != "":
+		view.scrub(fast_contact_hold_name, fast_contact_hold_time)
+		fast_contact_hold_left -= get_physics_process_delta_time()
+	elif fast_recover_follow and state == St.FAST_RECOVER and visual_key != "react":
+		_drive_fast_recover_follow(get_physics_process_delta_time())
+	if state != St.FAST_RECOVER:
+		fast_recover_follow = false
 	visual_key = key
 	if is_berserk() and state != St.DEAD and state != St.OUTPUT:
-		tint = tint.lerp(Color(1.0, 0.08, 0.06), 0.55) if strength > 0.0 else Color(1.0, 0.1, 0.1)
-		strength = maxf(strength, 0.6)
+		tint = tint.lerp(Color(1.0, 0.12, 0.08), 0.55) if strength > 0.0 else Color(1.0, 0.14, 0.10)
+		strength = maxf(strength, 0.72)
 	if strength > 0.0:
 		var pulse := float(ConfigDB.f("telegraphPulse", 0.25))
 		telegraph_time += get_physics_process_delta_time()
-		var k := float(ConfigDB.f("telegraphStrength", 0.85)) * strength * (1.0 + pulse * sin(telegraph_time * 14.0))
+		var wave := 1.0 + pulse * sin(telegraph_time * 14.0)
+		var k := float(ConfigDB.f("telegraphStrength", 0.85)) * strength * wave
+		# 预警主信号聚焦在 Boss 巨剑剑身发光，角色本体只保留极克制的微光，杜绝纯色塑料感。
+		var blade_col := tint
+		var blade_str := clampf(strength * 1.05 * wave, 0.35, 1.35)
+		if state == St.SLOW_WINDUP or state == St.SLOW_DASH:
+			blade_col = Color(1.0, 0.28, 0.08)
+			blade_str = clampf(strength * 1.15 * wave, 0.75, 1.40)
+		elif state == St.CHARGE:
+			blade_col = Color(0.76, 0.34, 1.0)
+			blade_str = clampf(1.10 * wave, 0.85, 1.35)
+		elif state == St.OUTPUT:
+			blade_col = Color(0.45, 0.72, 1.0)
+			blade_str = 0.35
+		view.set_prop_glow("boss_sword", blade_col, blade_str)
 		view.set_tint(tint, k)
 	else:
+		view.clear_prop_glow("boss_sword")
 		view.clear_tint()
 
 func state_name() -> String:
@@ -666,6 +874,7 @@ func react_hit() -> void:
 		return
 	if state == St.IDLE or state == St.DECIDE or state == St.REPOSITION or state == St.SLOW_RECOVER or state == St.FAST_RECOVER or state == St.CHARGE_RECOVER:
 		view.play_once("Hit_Chest" if view.has("Hit_Chest") else "Hit_Head", 0.35, 0.05)
+		react_timer = 0.30
 		visual_key = "react"
 
 ## 被精准防御弹开：短促后仰。
@@ -675,8 +884,21 @@ func react_parried() -> void:
 		return
 	if state == St.FAST_COMBO or state == St.FAST_WINDUP:
 		# 只闪白，不 freeze：冻动画会把后续挥砍卡在上一刀末势。
-		view.flash(Color(1.0, 0.95, 0.55), 0.22, 0.85)
+		view.flash(Color(1.0, 0.95, 0.55), 0.14, 0.28)
 		return
 	view.play_once("Hit_Chest" if view.has("Hit_Chest") else "Hit_Head", 0.38, 0.04)
+	react_timer = 0.32
 	visual_key = "react"
 	next_swing_delay = -1.0
+
+## 供主场景驱动 Boss 剑刃刀光轨迹（严格对齐慢刀/快刀实际挥砍活跃段）。
+func slash_trail_state() -> Dictionary:
+	if state == St.SLOW_DASH:
+		var active_slow := (not slow_hit_done) or slow_hit_hold > 0.0 or (slow_follow_started and timer > 0.04)
+		return { "active": active_slow, "kind": "slow" }
+	if state == St.FAST_WINDUP:
+		return { "active": timer <= 0.13, "kind": "fast" }
+	if state == St.FAST_COMBO:
+		var active_fast := fast_contact_hold or fast_contact_hold_left > 0.0 or (fast_swing_driving and not swing_blend_ready and fast_swing_elapsed > 0.18)
+		return { "active": active_fast, "kind": "fast" }
+	return { "active": false, "kind": "" }
