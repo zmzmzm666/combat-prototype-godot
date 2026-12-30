@@ -64,6 +64,14 @@ func setup(g: Node) -> void:
 	collision_layer = 4
 	collision_mask = 1 | 2
 
+func _process(_delta: float) -> void:
+	# 蓄力结束、被打断、破防或战斗结束时，停止蓄力音效。
+	if game != null and (state != St.CHARGE or not game.is_playing()):
+		Sfx.stop("boss_charge")
+
+func _exit_tree() -> void:
+	Sfx.stop("boss_charge")
+
 func max_hp() -> float:
 	return float(ConfigDB.b("maxHp", 1500))
 
@@ -212,7 +220,7 @@ func _start_slow() -> void:
 	slow_hit_done = false
 	slow_pose_held = false
 	slow_arrive_t = 0.0
-	game.move_banner("慢刀" + ("（延迟）" if slow_long else ""), Color(1.0, 0.45, 0.2))
+	Sfx.play("boss_slow")
 
 
 ## 拉开距离时朝玩家靠近。只改追击速度，不改招式判定距离和伤害。
@@ -232,6 +240,7 @@ func _update_slow_windup(delta: float) -> void:
 	_chase_player(3.2, float(ConfigDB.p("sprintSpeed", 7.6)) * 1.05)
 	if timer <= 0.0:
 		state = St.SLOW_DASH
+		Sfx.play("boss_slow_dash")
 		var s: Dictionary = ConfigDB.b("slow", {})
 		timer = float(s.get("dashTime", 0.45))
 		var to_p: Vector3 = game.player.global_position - global_position
@@ -298,7 +307,7 @@ func _start_fast() -> void:
 	fast_results.clear()
 	if game.player != null:
 		game.player.clear_combo_defense_bonus()
-	game.move_banner("快刀 ×%d" % fast_hits, Color(1.0, 0.9, 0.25))
+	Sfx.play("boss_fast")
 
 func _update_fast_windup(delta: float) -> void:
 	timer -= delta
@@ -546,7 +555,7 @@ func _start_charge() -> void:
 	charge_total = float(c.get("duration", 5.0))
 	timer = charge_total
 	interrupt = 0.0
-	game.move_banner("蓄力", Color(0.75, 0.45, 1.0))
+	Sfx.play("boss_charge")
 
 func _update_charge(delta: float) -> void:
 	timer -= delta
@@ -556,6 +565,7 @@ func _update_charge(delta: float) -> void:
 	if timer <= 0.0:
 		# 未打断：狂暴接下来两招
 		berserk_left = int(ConfigDB.b("berserkMoves", 2)) + 1  # 本招结束时会减 1，所以 +1
+		Sfx.stop("boss_charge")
 		game.on_charge_failed()
 		state = St.CHARGE_RECOVER
 		var c: Dictionary = ConfigDB.b("charge", {})
@@ -574,6 +584,8 @@ func add_interrupt(amount: float) -> bool:
 		view.play_once("Hit_Chest" if view.has("Hit_Chest") else "Hit_Head", 0.34, 0.05)
 		react_timer = 0.30
 		visual_key = "react"
+		Sfx.stop("boss_charge")
+		Sfx.play("boss_interrupt")
 		game.on_response_success("charge")
 		return true
 	return false
@@ -583,7 +595,6 @@ func _start_retreat(then_charge: bool) -> void:
 	pending_charge_after_retreat = then_charge
 	var r: Dictionary = ConfigDB.b("retreat", {})
 	timer = float(r.get("time", 0.9))
-	game.move_banner("后撤", Color(0.4, 0.9, 0.9))
 
 func _update_retreat(delta: float) -> void:
 	var r: Dictionary = ConfigDB.b("retreat", {})
@@ -636,6 +647,7 @@ func _update_reposition(delta: float) -> void:
 		timer = float(ConfigDB.b("decisionDelay", 0.9)) * 0.6
 
 func enter_output() -> void:
+	Sfx.stop("boss_charge")
 	state = St.OUTPUT
 	was_output = true
 	current_move = ""
@@ -671,6 +683,7 @@ func take_damage(amount: float) -> void:
 	if hp <= 0.0:
 		hp = 0.0
 		state = St.DEAD
+		Sfx.stop("boss_charge")
 		game.on_boss_dead()
 
 func _face_player(delta: float) -> void:

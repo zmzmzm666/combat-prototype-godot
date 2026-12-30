@@ -265,7 +265,7 @@ func _start_block(allow_parry: bool = true) -> void:
 	break_finish_timer = 0.0
 	dodge_visual_yaw = 0.0
 	_try_spend(float(ConfigDB.p("blockStaminaCostOnPress", 4)))
-	Sfx.play("block")
+	Sfx.play("shield_raise")
 	if allow_parry and parry_cd <= 0.0 and not exhausted:
 		parry_timer = float(ConfigDB.p("parryWindow", 0.2)) + combo_defense_bonus
 		parry_cd = float(ConfigDB.p("parryCooldown", 0.55))
@@ -517,7 +517,7 @@ func _resolve_boss_attack(kind: String, damage: float, from_combo: bool) -> Stri
 		block_hit_timer = 0.24
 		block_hit_seq += 1
 		view.flash(Color(0.72, 0.82, 0.96), 0.10, 0.75)
-		Sfx.play("hit", 0.86, -1.0)
+		Sfx.play("block")
 		return "block"
 	_apply_damage(damage, from_combo)
 	return "hit"

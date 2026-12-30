@@ -738,6 +738,7 @@ func player_swing_hits(damage: float, reach: float, arc_deg: float) -> void:
 			damage_normal += damage
 		boss.add_interrupt(float(c.get("interruptPerHit", 15)))
 		popup("打断 +%d" % int(c.get("interruptPerHit", 15)), Color(0.8, 0.6, 1.0), boss.global_position + Vector3(0, 3.0, 0))
+		Sfx.duck("swing", -12.0)
 		Sfx.play("hit", 1.12, 0.8)
 		_impact_feedback("interrupt")
 		return
@@ -749,6 +750,7 @@ func player_swing_hits(damage: float, reach: float, arc_deg: float) -> void:
 	var hit_combo := int(player.combo_index) if player != null else 0
 	var hit_pitch := 0.84 if hit_combo == 2 else (1.08 if output_window else 1.02 - 0.05 * hit_combo)
 	var hit_vol := 2.4 if hit_combo == 2 else (1.8 if output_window else 0.0)
+	Sfx.duck("swing", -12.0)
 	Sfx.play("hit", hit_pitch, hit_vol)
 	popup("-%d" % int(round(damage)), Color(1, 1, 1) if not output_window else Color(1.0, 0.8, 0.3), boss.global_position + Vector3(0, 3.0, 0))
 	_impact_feedback("window" if output_window else "hit")
@@ -782,6 +784,7 @@ func _end_output_window() -> void:
 	banner("输出窗口结束", Color(0.8, 0.85, 1.0))
 
 func on_player_dead() -> void:
+	Sfx.stop("boss_charge")
 	phase = Phase.LOSE
 	end_panel.visible = true
 	end_label.text = "失败\n用时 %d 秒\n按 Enter / 手柄 A 重新开始" % int(fight_time)
@@ -1038,8 +1041,7 @@ func on_player_defense_result(result: String) -> void:
 			spawn_ring(player.global_position + Vector3(0, 0.05, 0), Color(1.0, 0.84, 0.24), 3.8, 0.42)
 			# 玩家身上闪一下金色，和完美闪避的青色残影区分开，精防瞬间更容易认。
 			player.view.flash(Color(1.0, 0.84, 0.22), 0.22, 0.55)
-			Sfx.play("parry", 1.32, 5.0)
-			Sfx.play("mark", 1.65, 3.0)
+			Sfx.play("parry")
 			boss.react_parried()
 		"block":
 			hitstop(float(ConfigDB.f("hitstopBlock", 0.05)))
@@ -1057,8 +1059,8 @@ func on_player_defense_result(result: String) -> void:
 			spawn_ring(player.global_position + Vector3(0, 0.08, 0), c, 2.6, 0.38)
 			spawn_ring(player.global_position + Vector3(0, 1.0, 0), Color(0.75, 0.95, 1.0), 1.5, 0.26)
 			spawn_dodge_ghost(c)
-			Sfx.play("mark", 1.45, 6.0)
-			Sfx.play("dodge", 1.35, 4.0)
+			Sfx.duck("dodge", -10.0)
+			Sfx.play("perfect_dodge")
 		"hit":
 			hitstop(float(ConfigDB.f("hitstopPlayerHurt", 0.08)))
 			shake(0.15, -cam_dir)

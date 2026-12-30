@@ -9,50 +9,50 @@
       "pitchVariation": 0.08
     },
     "swing": {
-      "file": "res://assets/audio/swing.wav",
-      "volumeDb": -12,
+      "file": "res://assets/audio/swing_v09.wav",
+      "volumeDb": -16,
       "minInterval": 0.05,
-      "pitchVariation": 0.1
-    },
-    "hit": {
-      "file": "res://assets/audio/hit.wav",
-      "volumeDb": -8,
-      "minInterval": 0.04,
-      "pitchVariation": 0.08
-    },
-    "hurt": {
-      "file": "res://assets/audio/player_hurt.wav",
-      "volumeDb": -6,
-      "minInterval": 0.1,
       "pitchVariation": 0.05
     },
-    "slam": {
-      "file": "res://assets/audio/boss_slam.wav",
-      "volumeDb": -5,
-      "minInterval": 0.05,
+    "hit": {
+      "file": "res://assets/audio/hit_v09.wav",
+      "volumeDb": -6,
+      "minInterval": 0.04,
       "pitchVariation": 0.04
     },
-    "parry": {
-      "file": "res://assets/audio/parry.wav",
+    "hurt": {
+      "file": "res://assets/audio/player_hurt_v09.wav",
+      "volumeDb": -7,
+      "minInterval": 0.1,
+      "pitchVariation": 0.03
+    },
+    "slam": {
+      "file": "res://assets/audio/boss_slam_v09.wav",
       "volumeDb": -6,
       "minInterval": 0.05,
       "pitchVariation": 0.03
     },
+    "parry": {
+      "file": "res://assets/audio/parry_v09.wav",
+      "volumeDb": -4,
+      "minInterval": 0.05,
+      "pitchVariation": 0.02
+    },
     "block": {
-      "file": "res://assets/audio/block.wav",
-      "volumeDb": -10,
+      "file": "res://assets/audio/block_v09.wav",
+      "volumeDb": -5,
+      "minInterval": 0.04,
+      "pitchVariation": 0.03
+    },
+    "dodge": {
+      "file": "res://assets/audio/dodge_v09.wav",
+      "volumeDb": -16,
       "minInterval": 0.08,
       "pitchVariation": 0.04
     },
-    "dodge": {
-      "file": "res://assets/audio/dodge.wav",
-      "volumeDb": -11,
-      "minInterval": 0.08,
-      "pitchVariation": 0.06
-    },
     "mark": {
-      "file": "res://assets/audio/mark.wav",
-      "volumeDb": -14,
+      "file": "res://assets/audio/mark_v09.wav",
+      "volumeDb": -16,
       "minInterval": 0.1,
       "pitchVariation": 0
     },
@@ -67,6 +67,48 @@
       "volumeDb": -8,
       "minInterval": 0,
       "pitchVariation": 0
+    },
+    "shield_raise": {
+      "file": "res://assets/audio/shield_raise_v09.wav",
+      "volumeDb": -17,
+      "minInterval": 0.08,
+      "pitchVariation": 0.04
+    },
+    "perfect_dodge": {
+      "file": "res://assets/audio/perfect_dodge_v09.wav",
+      "volumeDb": -12,
+      "minInterval": 0.08,
+      "pitchVariation": 0.02
+    },
+    "boss_fast": {
+      "file": "res://assets/audio/boss_fast_v09.wav",
+      "volumeDb": -12,
+      "minInterval": 0.08,
+      "pitchVariation": 0.03
+    },
+    "boss_slow": {
+      "file": "res://assets/audio/boss_slow_v09.wav",
+      "volumeDb": -11,
+      "minInterval": 0.1,
+      "pitchVariation": 0.02
+    },
+    "boss_slow_dash": {
+      "file": "res://assets/audio/boss_slow_dash_v09.wav",
+      "volumeDb": -11,
+      "minInterval": 0.1,
+      "pitchVariation": 0.02
+    },
+    "boss_charge": {
+      "file": "res://assets/audio/boss_charge_v09.wav",
+      "volumeDb": -21,
+      "minInterval": 0.1,
+      "pitchVariation": 0
+    },
+    "boss_interrupt": {
+      "file": "res://assets/audio/boss_interrupt_v09.wav",
+      "volumeDb": -8,
+      "minInterval": 0.1,
+      "pitchVariation": 0.02
     }
   }
 }

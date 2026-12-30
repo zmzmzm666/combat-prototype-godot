@@ -9,6 +9,8 @@ var _streams: Dictionary = {}
 var _players: Array[AudioStreamPlayer] = []
 var _next: int = 0
 var _last_play_ms: Dictionary = {}
+var _keys: Dictionary = {}
+var _ducked: Dictionary = {}
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -41,11 +43,33 @@ func play(key: String, pitch_mul: float = 1.0, volume_add: float = 0.0) -> void:
 		if float(now_ms - int(_last_play_ms[key])) < min_iv * 1000.0:
 			return
 	_last_play_ms[key] = now_ms
+	# 优先使用空闲播放器，避免截断正在播放的音效。
+	for i in range(_players.size()):
+		var idx := (_next + i) % _players.size()
+		if not _players[idx].playing:
+			_next = idx
+			break
 	var pl := _players[_next]
 	_next = (_next + 1) % _players.size()
 	pl.stream = _streams[key]
+	_keys[pl] = key
+	_ducked.erase(pl)
 	pl.volume_db = float(s.get("volumeDb", 0.0))
 	var variation := float(s.get("pitchVariation", 0.0))
 	pl.pitch_scale = (1.0 + randf_range(-variation, variation)) * pitch_mul
 	pl.volume_db += volume_add
 	pl.play()
+
+func stop(key: String) -> void:
+	for pl in _players:
+		if _keys.get(pl, "") == key and pl.playing:
+			pl.stop()
+			_keys.erase(pl)
+			_ducked.erase(pl)
+
+## 命中时压低挥刀声等前置音效，让接触音更清楚。每次播放只压低一次。
+func duck(key: String, amount_db: float) -> void:
+	for pl in _players:
+		if _keys.get(pl, "") == key and pl.playing and not _ducked.has(pl):
+			pl.volume_db += amount_db
+			_ducked[pl] = true
