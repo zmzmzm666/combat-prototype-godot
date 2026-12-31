@@ -40,7 +40,7 @@
   "charge": {
     "duration": 5,
     "interruptMax": 100,
-    "interruptPerHit": 15,
+    "interruptPerHit": 18,
     "recover": 0.8,
     "failRecover": 0.6
   },

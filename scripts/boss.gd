@@ -15,6 +15,8 @@ var last_move: String = ""
 var current_move: String = ""
 var close_linger: float = 0.0
 var pending_charge_after_retreat: bool = false
+# 只用于限制连续蓄力。破防会清空 current_move，且不一定更新 last_move。
+var latest_move: String = ""
 
 # slow
 var slow_windup_total: float = 1.2
@@ -157,18 +159,23 @@ func _update_idle(delta: float) -> void:
 	if timer <= 0.0:
 		_choose_move()
 
+## 狂暴期间、以及上一招为蓄力时，AI 不能选择蓄力。
+func _can_choose_charge() -> bool:
+	return berserk_left <= 0 and latest_move != "charge"
+
 func _choose_move() -> void:
 	var d := dist_to_player()
 	var close_d := float(ConfigDB.b("closeDistance", 3.6))
 	var far_d := float(ConfigDB.b("farDistance", 7.5))
+	var charge_allowed := _can_choose_charge()
 	# 贴脸较久：更可能主动拉开再蓄力
-	if close_linger >= float(ConfigDB.b("closeLingerTime", 3.5)) and randf() < float(ConfigDB.b("closeLingerRetreatChance", 0.6)):
+	if charge_allowed and close_linger >= float(ConfigDB.b("closeLingerTime", 3.5)) and randf() < float(ConfigDB.b("closeLingerRetreatChance", 0.6)):
 		close_linger = 0.0
 		_start_retreat(true)
 		return
 	var w_fast := 0.2
 	var w_slow := 0.25
-	var w_charge := 0.55
+	var w_charge := 0.35
 	if d < close_d:
 		w_fast = 0.7
 		w_slow = 0.1
@@ -176,7 +183,7 @@ func _choose_move() -> void:
 	elif d > far_d:
 		w_fast = 0.1
 		w_slow = 0.75
-		w_charge = 0.15
+		w_charge = 0.10
 	if bool(ConfigDB.b("noRepeatLastMove", true)):
 		if last_move == "fast":
 			w_fast *= 0.25
@@ -184,13 +191,18 @@ func _choose_move() -> void:
 			w_slow *= 0.25
 		elif last_move == "charge":
 			w_charge *= 0.25
+	if not charge_allowed:
+		w_charge = 0.0
 	var roll := randf() * (w_fast + w_slow + w_charge)
 	if roll < w_fast:
 		_start_fast()
 	elif roll < w_fast + w_slow:
 		_start_slow()
-	else:
+	elif charge_allowed:
 		_start_charge()
+	else:
+		# randf() 取到 1.0 时也不能选出被禁的蓄力
+		_start_slow()
 
 func force_move(move: String) -> void:
 	pending_charge_after_retreat = false
@@ -212,6 +224,7 @@ func _damage_mult() -> float:
 
 func _start_slow() -> void:
 	current_move = "slow"
+	latest_move = "slow"
 	state = St.SLOW_WINDUP
 	var s: Dictionary = ConfigDB.b("slow", {})
 	slow_long = randf() < float(s.get("longVariantChance", 0.35))
@@ -298,6 +311,7 @@ func _update_slow_dash(delta: float) -> void:
 func _start_fast() -> void:
 	fast_swing_driving = false
 	current_move = "fast"
+	latest_move = "fast"
 	state = St.FAST_WINDUP
 	var f: Dictionary = ConfigDB.b("fast", {})
 	timer = float(f.get("windup", 0.55)) / _berserk_speed()
@@ -550,6 +564,7 @@ func _end_fast() -> void:
 
 func _start_charge() -> void:
 	current_move = "charge"
+	latest_move = "charge"
 	state = St.CHARGE
 	var c: Dictionary = ConfigDB.b("charge", {})
 	charge_total = float(c.get("duration", 5.0))
@@ -593,6 +608,8 @@ func add_interrupt(amount: float) -> bool:
 func _start_retreat(then_charge: bool) -> void:
 	state = St.RETREAT
 	pending_charge_after_retreat = then_charge
+	if then_charge:
+		latest_move = "charge"
 	var r: Dictionary = ConfigDB.b("retreat", {})
 	timer = float(r.get("time", 0.9))
 

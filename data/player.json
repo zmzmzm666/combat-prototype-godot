@@ -2,10 +2,10 @@
 	"_说明": "玩家数值。时间单位秒，距离单位米。",
 	"maxHp": 100,
 	"maxStamina": 100,
-	"staminaRegenPerSec": 22,
+	"staminaRegenPerSec": 28,
 	"staminaRegenDelay": 0.7,
 	"exhaustedRecoverRatio": 0.2,
-	"successStaminaRestore": 25,
+	"successStaminaRestore": 50,
 	"moveSpeed": 4.6,
 	"sprintSpeed": 7.6,
 	"turnSpeed": 14,
@@ -20,7 +20,7 @@
 			"windup": 0.16,
 			"active": 0.1,
 			"recover": 0.26,
-			"damage": 5,
+			"damage": 6,
 			"windowDamage": 34,
 			"anim": "1H_Melee_Attack_Slice_Horizontal"
 		},
@@ -28,7 +28,7 @@
 			"windup": 0.15,
 			"active": 0.1,
 			"recover": 0.26,
-			"damage": 5,
+			"damage": 6,
 			"windowDamage": 34,
 			"anim": "1H_Melee_Attack_Slice_Diagonal"
 		},
@@ -36,7 +36,7 @@
 			"windup": 0.2,
 			"active": 0.12,
 			"recover": 0.4,
-			"damage": 8,
+			"damage": 10,
 			"windowDamage": 48,
 			"anim": "1H_Melee_Attack_Chop"
 		}
