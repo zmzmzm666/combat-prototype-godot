@@ -18,7 +18,9 @@ var pending_charge_after_retreat: bool = false
 # 只用于限制连续蓄力。破防会清空 current_move，且不一定更新 last_move。
 var latest_move: String = ""
 
-# slow
+var tutorial_controlled: bool = false
+
+# slow (v0.10: high leap -> apex lock -> oblique dive slam)
 var slow_windup_total: float = 1.2
 var slow_long: bool = false
 var slow_dir: Vector3 = Vector3.FORWARD
@@ -27,6 +29,17 @@ var slow_pose_held: bool = false
 var slow_arrive_t: float = 0.0
 var slow_hit_hold: float = 0.0
 var slow_follow_started: bool = false
+var slow_leap_height: float = 5.2
+var slow_apex_hold: float = 0.16
+var slow_dive_time: float = 0.28
+var slow_dive_elapsed: float = 0.0
+var slow_start_pos: Vector3 = Vector3.ZERO
+var slow_apex_pos: Vector3 = Vector3.ZERO
+var slow_target_pos: Vector3 = Vector3.ZERO
+var slow_target_locked: bool = false
+var slow_phase: String = ""
+var slow_force_normal: bool = false
+var slow_max_y_seen: float = 0.0
 var react_timer: float = 0.0
 var was_output: bool = false
 
@@ -41,6 +54,8 @@ var fast_waiting_hit: bool = false
 # charge
 var interrupt: float = 0.0
 var charge_total: float = 5.0
+var charge_hit_flicker: float = 0.0
+var charge_visual_strength: float = 0.0
 
 var berserk_left: int = 0
 var reposition_target: Vector3 = Vector3.ZERO
@@ -88,6 +103,48 @@ func is_berserk() -> bool:
 func is_charging() -> bool:
 	return state == St.CHARGE
 
+func air_height() -> float:
+	return maxf(0.0, global_position.y)
+
+func charge_interrupt_ratio() -> float:
+	var c: Dictionary = ConfigDB.b("charge", {})
+	var imax := maxf(float(c.get("interruptMax", 100)), 1.0)
+	return clampf(interrupt / imax, 0.0, 1.0)
+
+func slow_time_to_impact() -> float:
+	if state == St.SLOW_DASH and not slow_hit_done:
+		return maxf(0.0, slow_dive_time - slow_dive_elapsed)
+	if state == St.SLOW_WINDUP and slow_target_locked:
+		return maxf(0.0, timer) + slow_dive_time
+	return -1.0
+
+func slow_telegraph_progress() -> float:
+	if not slow_target_locked:
+		return 0.0
+	var span := maxf(slow_apex_hold + slow_dive_time, 0.01)
+	var rem := slow_time_to_impact()
+	if rem < 0.0:
+		return 1.0
+	return clampf(1.0 - rem / span, 0.0, 1.0)
+
+func _set_airborne(airborne: bool) -> void:
+	collision_mask = 1 if airborne else (1 | 2)
+
+func _ground_boss() -> void:
+	global_position.y = 0.0
+	velocity = Vector3.ZERO
+	slow_target_locked = false
+	slow_phase = ""
+	_set_airborne(false)
+
+func _face_point(pt: Vector3, delta: float) -> void:
+	var to_t: Vector3 = pt - global_position
+	to_t.y = 0.0
+	if to_t.length() < 0.05:
+		return
+	var target_yaw := atan2(-to_t.x, -to_t.z)
+	rotation.y = lerp_angle(rotation.y, target_yaw, clampf(float(ConfigDB.b("turnSpeed", 8)) * delta, 0.0, 1.0))
+
 func _physics_process(delta: float) -> void:
 	if game == null or not game.is_playing():
 		velocity = Vector3.ZERO
@@ -96,6 +153,8 @@ func _physics_process(delta: float) -> void:
 	velocity.z = 0.0
 	if react_timer > 0.0:
 		react_timer = maxf(0.0, react_timer - delta)
+	if charge_hit_flicker > 0.0:
+		charge_hit_flicker = maxf(0.0, charge_hit_flicker - delta)
 	match state:
 		St.IDLE, St.DECIDE:
 			_update_idle(delta)
@@ -123,14 +182,20 @@ func _physics_process(delta: float) -> void:
 			pass
 		St.DEAD:
 			pass
+	var airborne := (state == St.SLOW_WINDUP and (slow_phase == "rise" or slow_phase == "apex")) or (state == St.SLOW_DASH and not slow_hit_done)
 	if state != St.SLOW_DASH and state != St.DEAD:
-		_face_player(delta)
-	move_and_slide()
+		if state == St.SLOW_WINDUP and slow_target_locked:
+			_face_point(slow_target_pos, delta * 1.5)
+		else:
+			_face_player(delta)
+	if not airborne:
+		move_and_slide()
+		global_position.y = 0.0
 	_clamp_arena()
 	_update_visual()
 
 func _update_idle(delta: float) -> void:
-	if game.output_window:
+	if game.output_window or tutorial_controlled:
 		return
 	timer -= delta
 	var d := dist_to_player()
@@ -157,7 +222,10 @@ func _update_idle(delta: float) -> void:
 		velocity.x = toward.x * chase
 		velocity.z = toward.z * chase
 	if timer <= 0.0:
-		_choose_move()
+		if tutorial_controlled:
+			timer = 0.2
+		else:
+			_choose_move()
 
 ## 狂暴期间、以及上一招为蓄力时，AI 不能选择蓄力。
 func _can_choose_charge() -> bool:
@@ -227,12 +295,23 @@ func _start_slow() -> void:
 	latest_move = "slow"
 	state = St.SLOW_WINDUP
 	var s: Dictionary = ConfigDB.b("slow", {})
-	slow_long = randf() < float(s.get("longVariantChance", 0.35))
+	slow_long = false if slow_force_normal else (randf() < float(s.get("longVariantChance", 0.35)))
+	slow_force_normal = false
 	slow_windup_total = float(s.get("windupLong" if slow_long else "windup", 1.25)) / _berserk_speed()
+	slow_leap_height = float(s.get("leapHeight", 5.2))
+	slow_apex_hold = float(s.get("apexHold", 0.16)) / _berserk_speed()
+	slow_dive_time = float(s.get("diveTime", 0.28)) / _berserk_speed()
 	timer = slow_windup_total
 	slow_hit_done = false
 	slow_pose_held = false
 	slow_arrive_t = 0.0
+	slow_dive_elapsed = 0.0
+	slow_target_locked = false
+	slow_phase = "crouch"
+	slow_max_y_seen = 0.0
+	global_position.y = 0.0
+	slow_start_pos = global_position
+	_set_airborne(false)
 	Sfx.play("boss_slow")
 
 
@@ -246,55 +325,108 @@ func _chase_player(min_gap: float, speed: float) -> void:
 	velocity.x = dir.x * speed
 	velocity.z = dir.z * speed
 
+func _lock_slow_target() -> void:
+	var tgt := Vector3(game.player.global_position.x, 0.0, game.player.global_position.z)
+	var r := float(ConfigDB.a("radius", 15)) - 1.2
+	var flat := Vector2(tgt.x, tgt.z)
+	if flat.length() > r:
+		flat = flat.normalized() * r
+		tgt.x = flat.x
+		tgt.z = flat.y
+	slow_target_pos = tgt
+	slow_apex_pos = Vector3(global_position.x, slow_leap_height, global_position.z)
+	slow_target_locked = true
+	if game != null and game.has_method("update_slow_telegraph_now"):
+		game.update_slow_telegraph_now()
+
 func _update_slow_windup(delta: float) -> void:
 	timer -= delta
-	# 前摇站桩会让正在拉开的玩家把距离拉开。远处时边蓄势边靠近。
-	# 0.85 倍疾跑慢于玩家疾跑，慢刀前摇期间间距会被拉开。改成略快于疾跑，只改接近速度。
-	_chase_player(3.2, float(ConfigDB.p("sprintSpeed", 7.6)) * 1.05)
-	if timer <= 0.0:
-		state = St.SLOW_DASH
-		Sfx.play("boss_slow_dash")
-		var s: Dictionary = ConfigDB.b("slow", {})
-		timer = float(s.get("dashTime", 0.45))
+	var elapsed := slow_windup_total - timer
+	var pre_apex := maxf(slow_windup_total - slow_apex_hold, 0.4)
+	var crouch_dur := pre_apex * 0.48
+	var rise_dur := maxf(pre_apex - crouch_dur, 0.22)
+	if elapsed < crouch_dur:
+		slow_phase = "crouch"
+		global_position.y = 0.0
+		_set_airborne(false)
+		_chase_player(3.6, float(ConfigDB.p("sprintSpeed", 7.6)) * 0.95)
+		slow_start_pos = Vector3(global_position.x, 0.0, global_position.z)
+	elif elapsed < crouch_dur + rise_dur:
+		slow_phase = "rise"
+		_set_airborne(true)
+		var u := clampf((elapsed - crouch_dur) / rise_dur, 0.0, 1.0)
+		var h := slow_leap_height * (1.0 - pow(1.0 - u, 2.2))
 		var to_p: Vector3 = game.player.global_position - global_position
 		to_p.y = 0.0
-		slow_dir = to_p.normalized() if to_p.length() > 0.01 else Vector3.FORWARD
+		if to_p.length() > 3.2:
+			var step := to_p.normalized() * minf(2.4 * delta, to_p.length() - 3.2)
+			global_position.x += step.x
+			global_position.z += step.z
+		global_position.y = h
+		slow_max_y_seen = maxf(slow_max_y_seen, h)
+	else:
+		slow_phase = "apex"
+		_set_airborne(true)
+		global_position.y = slow_leap_height
+		slow_max_y_seen = maxf(slow_max_y_seen, slow_leap_height)
+		if not slow_target_locked:
+			_lock_slow_target()
+	if timer <= 0.0:
+		if not slow_target_locked:
+			_lock_slow_target()
+		state = St.SLOW_DASH
+		slow_phase = "dive"
+		slow_dive_elapsed = 0.0
+		Sfx.play("boss_slow_dash")
+		timer = slow_dive_time + 0.16
+		var to_t := slow_target_pos - slow_apex_pos
+		to_t.y = 0.0
+		slow_dir = to_t.normalized() if to_t.length() > 0.01 else Vector3.FORWARD
 		slow_hit_done = false
 		slow_hit_hold = 0.0
 		slow_follow_started = false
 
 func _update_slow_dash(delta: float) -> void:
 	var s: Dictionary = ConfigDB.b("slow", {})
-	var sp := float(s.get("dashSpeed", 16))
 	var hit_range := float(s.get("hitRange", 2.8))
-	# 命中后不再继续前冲；进距当帧仍按原规则结算，不改 hitRange/伤害。
-	if slow_hit_done:
-		velocity.x = 0.0
-		velocity.z = 0.0
-	else:
-		velocity.x = slow_dir.x * sp
-		velocity.z = slow_dir.z * sp
 	timer -= delta
-	if not slow_hit_done and dist_to_player() <= hit_range:
-		slow_hit_done = true
-		slow_hit_hold = 0.08
-		slow_follow_started = false
-		velocity.x = 0.0
-		velocity.z = 0.0
-		var result: String = game.player.receive_boss_attack("slow", float(s.get("damage", 22)) * _damage_mult(), false)
-		# 判定这一帧把下劈停在接触姿势 0.52，避免近距离时刀已经越过落点。
-		if view != null:
-			view.scrub("Sword_Attack", 0.52)
-		# 完美闪避没有挨到这一刀。落地重击会盖住成功提示音，所以这一下不播 slam。
-		if result != "perfect_dodge":
-			Sfx.play("slam")
-		if result == "perfect_dodge":
-			game.on_response_success("slow")
-			return
-		else:
-			game.on_response_fail("slow")
-	elif slow_hit_done:
-		# 接触帧短暂保留（配合 hitstop）后顺畅播完下劈收势 0.52->0.78，不再僵直定格到 dash 结束。
+	if not slow_hit_done:
+		slow_dive_elapsed += delta
+		var u := clampf(slow_dive_elapsed / maxf(slow_dive_time, 0.05), 0.0, 1.0)
+		var ease_u := lerpf(u, u * u, 0.55)
+		global_position = slow_apex_pos.lerp(slow_target_pos, ease_u)
+		_face_point(slow_target_pos, delta * 2.5)
+		if u >= 1.0:
+			# 落地瞬间严格归地并按玩家到锁定落点的水平距离结算命中，空中绝不提前结算。
+			global_position = Vector3(slow_target_pos.x, 0.0, slow_target_pos.z)
+			velocity = Vector3.ZERO
+			_set_airborne(false)
+			slow_phase = "land"
+			slow_target_locked = false
+			slow_hit_done = true
+			slow_hit_hold = 0.08
+			slow_follow_started = false
+			if view != null:
+				view.scrub("Sword_Attack", 0.52)
+			var impact_dist := Vector2(game.player.global_position.x - slow_target_pos.x, game.player.global_position.z - slow_target_pos.z).length()
+			if impact_dist <= hit_range:
+				var result: String = game.player.receive_boss_attack("slow", float(s.get("damage", 22)) * _damage_mult(), false)
+				game.on_slow_slam_impact(slow_target_pos, result != "perfect_dodge")
+				if result != "perfect_dodge":
+					Sfx.play("slam")
+				if result == "perfect_dodge":
+					game.on_response_success("slow")
+					return
+				else:
+					game.on_response_fail("slow")
+			else:
+				# 玩家提前跑出落点圈外：不掉血也不算完美闪避成功，Boss 正常落地进收招。
+				game.on_slow_slam_impact(slow_target_pos, false)
+				Sfx.play("slam", 0.92, -3.0)
+				game.on_response_fail("slow")
+	else:
+		global_position.y = 0.0
+		velocity = Vector3.ZERO
 		if slow_hit_hold > 0.0:
 			slow_hit_hold -= delta
 		elif not slow_follow_started and timer > 0.02:
@@ -302,8 +434,7 @@ func _update_slow_dash(delta: float) -> void:
 			if view != null:
 				view.play_timed("Sword_Attack", [0.52, 0.78], [maxf(timer, 0.08)], 0.0)
 	if timer <= 0.0:
-		if not slow_hit_done:
-			game.on_response_fail("slow")
+		_ground_boss()
 		state = St.SLOW_RECOVER
 		timer = float(s.get("recover", 0.9))
 		_finish_move_count()
@@ -603,6 +734,10 @@ func add_interrupt(amount: float) -> bool:
 		Sfx.play("boss_interrupt")
 		game.on_response_success("charge")
 		return true
+	charge_hit_flicker = 0.22
+	var r := charge_interrupt_ratio()
+	if view != null:
+		view.flash(Color(0.92, 0.72, 1.0), 0.12, 0.65 + 0.60 * r)
 	return false
 
 func _start_retreat(then_charge: bool) -> void:
@@ -631,6 +766,7 @@ func _update_retreat(delta: float) -> void:
 			timer = float(ConfigDB.b("decisionDelay", 0.9))
 
 func start_reposition() -> void:
+	_ground_boss()
 	state = St.REPOSITION
 	timer = float(ConfigDB.b("repositionTime", 0.8))
 	var away: Vector3 = global_position - game.player.global_position
@@ -664,6 +800,7 @@ func _update_reposition(delta: float) -> void:
 		timer = float(ConfigDB.b("decisionDelay", 0.9)) * 0.6
 
 func enter_output() -> void:
+	_ground_boss()
 	Sfx.stop("boss_charge")
 	state = St.OUTPUT
 	was_output = true
@@ -698,6 +835,7 @@ func take_damage(amount: float) -> void:
 	hp -= amount
 	view.flash(Color(1.0, 0.94, 0.82), 0.09, 0.85)
 	if hp <= 0.0:
+		_ground_boss()
 		hp = 0.0
 		state = St.DEAD
 		Sfx.stop("boss_charge")
@@ -765,50 +903,38 @@ func _update_visual() -> void:
 					was_output = false
 					view.play(loco, anim_sp, b_use)
 		St.SLOW_WINDUP:
-			key = "slow_windup"
-			# 慢刀可读信号（全程 scrub，不靠 play_timed / 淡染色）：
-			# 1) 抬到过顶 0.33 2) 明显后拉到 0.20（落刀信号）
-			# 3) 在 0.20 停够反应窗 4) SLOW_DASH 从 0.20 下劈到 0.52。
-			# play_timed 不能倒放；前摇段也改 scrub，避免被其它动作残留打断。
-			# windup/伤害/判定距离不动；只改姿势时间轴。
-			var raise_ratio: float = 0.38 if not slow_long else 0.32
-			var raise_t: float = slow_windup_total * raise_ratio
 			var elapsed: float = slow_windup_total - timer
-			const SLOW_RAISE_PEAK := 0.33
-			const SLOW_COIL_POSE := 0.20
-			const SLOW_COIL_DUR := 0.18
-			if key != visual_key:
-				slow_pose_held = false
-			if elapsed < raise_t:
-				var raise_u: float = clampf(elapsed / maxf(raise_t, 0.10), 0.0, 1.0)
-				view.scrub("Sword_Attack", lerpf(0.0, SLOW_RAISE_PEAK, raise_u))
-			else:
-				slow_pose_held = true
-				var coil_u: float = clampf((elapsed - raise_t) / SLOW_COIL_DUR, 0.0, 1.0)
-				view.scrub("Sword_Attack", lerpf(SLOW_RAISE_PEAK, SLOW_COIL_POSE, coil_u))
-			var in_signal: bool = slow_pose_held or elapsed >= raise_t
-			if in_signal:
-				tint = Color(1.0, 0.50, 0.16)
-				strength = 0.22
-			else:
+			var pre_apex := maxf(slow_windup_total - slow_apex_hold, 0.4)
+			var crouch_dur := pre_apex * 0.48
+			var rise_dur := maxf(pre_apex - crouch_dur, 0.22)
+			if slow_phase == "crouch":
+				key = "slow_crouch"
+				var cu := clampf(elapsed / maxf(crouch_dur, 0.10), 0.0, 1.0)
+				if view.has("Jump_Start"):
+					var jlen: float = float(view.anim_length("Jump_Start"))
+					view.scrub("Jump_Start", clampf(cu * jlen * 0.85, 0.0, maxf(jlen - 0.02, 0.0)))
+				else:
+					view.scrub("Sword_Attack", lerpf(0.0, 0.14, cu))
 				tint = Color(1.0, 0.38, 0.12)
-				strength = 0.10
+				strength = 0.16
+			elif slow_phase == "rise":
+				key = "slow_rise"
+				var ru := clampf((elapsed - crouch_dur) / rise_dur, 0.0, 1.0)
+				view.scrub("Sword_Attack", lerpf(0.06, 0.20, ru))
+				tint = Color(1.0, 0.46, 0.14)
+				strength = 0.24
+			else:
+				key = "slow_apex"
+				slow_pose_held = true
+				view.scrub("Sword_Attack", 0.20)
+				tint = Color(1.0, 0.52, 0.16)
+				strength = 0.34
 		St.SLOW_DASH:
 			key = "slow_dash"
-			if key != visual_key:
-				var s: Dictionary = ConfigDB.b("slow", {})
-				var dash := float(s.get("dashTime", 0.45))
-				var hit_range := float(s.get("hitRange", 2.8))
-				var dash_speed := float(s.get("dashSpeed", 16))
-				# 按下劈接触对齐「到达攻击距离」的时刻；数值表不动。
-				var need := maxf(dist_to_player() - hit_range, 0.0)
-				var arrive_t := clampf(need / maxf(dash_speed, 0.01), dash * 0.12, dash * 0.88)
-				slow_arrive_t = arrive_t
-				# 命中检查在 move_and_slide 之前，进入攻击距离的下一物理帧才结算。
-				# 下劈接触帧对准这一次结算，而不是提前一帧的到达。
-				var contact_at := minf(arrive_t + get_physics_process_delta_time(), maxf(dash - 0.02, arrive_t))
-				# 从后拉蓄势帧 0.20 起下劈到接触 0.52；行程 tip_y 约 2.55→0.11，可看清。
-				view.play_timed("Sword_Attack", [0.20, 0.52, 0.78], [maxf(contact_at, 0.18), maxf(dash - maxf(contact_at, 0.18), 0.05)], 0.0)
+			if not slow_hit_done:
+				var u := clampf(slow_dive_elapsed / maxf(slow_dive_time, 0.05), 0.0, 1.0)
+				var ease_u := lerpf(u, u * u, 0.55)
+				view.scrub("Sword_Attack", lerpf(0.20, 0.52, ease_u))
 			tint = Color(1.0, 0.22, 0.06)
 			strength = 1.0
 		St.SLOW_RECOVER, St.FAST_RECOVER, St.CHARGE_RECOVER:
@@ -854,8 +980,13 @@ func _update_visual() -> void:
 				key = "charge_idle"
 				if key != visual_key:
 					view.play("M2M_Power Up", 0.95, blend)
-			tint = Color(0.65, 0.28, 1.0)
-			strength = 1.05
+			var cr := charge_interrupt_ratio()
+			var base_str := lerpf(1.05, 0.24, cr)
+			var flick_amp := (0.06 + 0.26 * cr) + (0.28 if charge_hit_flicker > 0.0 else 0.0)
+			var flick := sin(telegraph_time * (14.0 + 28.0 * cr)) * flick_amp
+			charge_visual_strength = base_str
+			tint = Color(0.65, 0.28, 1.0).lerp(Color(0.90, 0.78, 1.0), cr * 0.55)
+			strength = clampf(base_str + flick, 0.10, 1.25)
 		St.RETREAT:
 			key = "retreat"
 			if key != visual_key:

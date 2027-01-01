@@ -37,6 +37,7 @@ var parry_cd: float = 0.0
 var combo_defense_bonus: float = 0.0
 var combo_defense_bonus_hits: int = 0
 var blocking: bool = false
+var tutorial_block_hold: float = 0.0
 
 # drink
 var drink_timer: float = 0.0
@@ -113,6 +114,38 @@ func press(action: String) -> void:
 	script_pressed[action] = true
 	script_held[action] = true
 
+func consume_script_press(action: String) -> bool:
+	if not scripted:
+		return false
+	if bool(script_pressed.get(action, false)):
+		script_pressed[action] = false
+		return true
+	return false
+
+## 新手教学在暂停提示后按下对应按键，立即执行该动作不吞键。
+func trigger_tutorial_action(action: String) -> void:
+	if state == St.DEAD:
+		return
+	exhausted = false
+	if stamina < 25.0:
+		stamina = maxf(stamina, 40.0)
+	match action:
+		"block":
+			parry_cd = 0.0
+			tutorial_block_hold = 0.22
+			_start_block(true)
+		"dodge":
+			if _try_spend(float(ConfigDB.p("dodgeStaminaCost", 18))):
+				dodge_buffer = 0.0
+				_start_dodge()
+		"attack":
+			attack_buffer = 0.0
+			combo_index = 0
+			_start_attack()
+		"break_skill":
+			if game != null and game.marks_full() and not game.output_window:
+				_start_break()
+
 func release(action: String) -> void:
 	script_held[action] = false
 
@@ -139,6 +172,7 @@ func _physics_process(delta: float) -> void:
 
 func _tick_timers(delta: float) -> void:
 	parry_timer = maxf(0.0, parry_timer - delta)
+	tutorial_block_hold = maxf(0.0, tutorial_block_hold - delta)
 	parry_cd = maxf(0.0, parry_cd - delta)
 	# 只在闪避和收招期间暂停缓冲倒计时，避免收招前按下的闪避被吞。
 	# 防御和受击僵直期间仍按 0.18 秒过期，避免松开防御或僵直结束后突然补一次闪避。
@@ -406,7 +440,7 @@ func is_invulnerable() -> bool:
 	return dodge_timer >= float(ConfigDB.p("dodgeIFrameStart", 0.04)) and dodge_timer <= i_end
 
 func _update_block(delta: float) -> void:
-	if not _held("block") or exhausted:
+	if (not _held("block") and tutorial_block_hold <= 0.0) or exhausted:
 		blocking = false
 		block_hit_timer = 0.0
 		_exit_to_move(delta)
@@ -536,6 +570,8 @@ func _apply_damage(damage: float, from_combo: bool, interrupt: bool = true) -> v
 	if invuln_debug:
 		damage = 0.0
 	hp -= damage
+	if game != null and game.tutorial_active and hp < 1.0:
+		hp = 1.0
 	view.flash(Color(1, 0.2, 0.2), 0.15)
 	Sfx.play("hurt")
 	game.popup("-%d" % int(round(damage)), Color(1, 0.45, 0.4), global_position)

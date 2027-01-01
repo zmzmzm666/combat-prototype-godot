@@ -64,6 +64,33 @@ var player_trail: MeshInstance3D
 var boss_trail: MeshInstance3D
 var boss_aura_ring: MeshInstance3D
 var boss_aura_mat: StandardMaterial3D
+var cam_air_blend: float = 0.0
+var cam_dist_current: float = 5.2
+
+# 慢刀高跳落点范围提示（无文字）
+var slow_telegraph_root: Node3D
+var slow_telegraph_outer: MeshInstance3D
+var slow_telegraph_inner: MeshInstance3D
+var slow_telegraph_fill: MeshInstance3D
+var slow_telegraph_outer_mat: StandardMaterial3D
+var slow_telegraph_inner_mat: StandardMaterial3D
+var slow_telegraph_fill_mat: StandardMaterial3D
+var slow_telegraph_fade: float = 0.0
+
+# 4 步暂停式新手教学
+const TUTORIAL_SAVE_PATH := "user://tutorial_done.cfg"
+enum TutStep { NONE, STEP1_FAST, STEP2_SLOW, STEP3_CHARGE, STEP4_BREAK, DONE }
+var tutorial_active: bool = false
+var tutorial_paused: bool = false
+var tutorial_step: int = TutStep.NONE
+var tutorial_substate: String = ""
+var tutorial_timer: float = 0.0
+var tutorial_required_action: String = ""
+var tutorial_panel: Control
+var tutorial_step_label: Label
+var tutorial_body_label: Label
+var tutorial_key_label: Label
+var replay_tutorial_btn: Button
 
 func _ready() -> void:
 	process_priority = 5
@@ -74,9 +101,11 @@ func _ready() -> void:
 	for a in args:
 		if a == "--autostart":
 			_begin()
+		elif a == "--tutorial":
+			_begin_tutorial()
 
 func is_playing() -> bool:
-	return phase == Phase.PLAY
+	return phase == Phase.PLAY and not tutorial_paused
 
 func marks_full() -> bool:
 	return marks >= int(ConfigDB.a("marksRequired", 3))
@@ -222,6 +251,7 @@ func _build_world() -> void:
 	player = PlayerScript.new()
 	add_child(player)
 	player.setup(self)
+	_build_slow_telegraph()
 	_reset_positions()
 
 	player_trail = WeaponTrailScript.new()
@@ -518,6 +548,10 @@ func _process(delta: float) -> void:
 	_update_distance_rings()
 	_update_weapon_trails(delta)
 	_update_boss_aura(delta)
+	_update_slow_telegraph(delta)
+	if tutorial_paused and tutorial_required_action != "":
+		if Input.is_action_just_pressed(tutorial_required_action) or (player != null and player.consume_script_press(tutorial_required_action)):
+			_resume_tutorial_with_action()
 	if banner_timer > 0.0:
 		banner_timer -= delta
 		if banner_timer <= 0.0:
@@ -581,10 +615,15 @@ func _update_boss_aura(_delta: float) -> void:
 		boss_aura_mat.emission = Color(0.45, 0.78, 1.0)
 	elif boss.is_charging():
 		boss_aura_ring.visible = true
-		var p := 0.94 + 0.10 * sin(hud_time * 10.0)
+		var cr: float = boss.charge_interrupt_ratio()
+		var freq := 10.0 + 22.0 * cr
+		var jitter := (0.10 + 0.08 * cr) * sin(hud_time * freq)
+		var p := lerpf(0.98, 0.76, cr) + jitter
 		boss_aura_ring.scale = Vector3(p, 0.25, p)
-		boss_aura_mat.albedo_color = Color(0.72, 0.35, 1.0, 0.78)
-		boss_aura_mat.emission = Color(0.72, 0.35, 1.0)
+		var alpha := clampf(lerpf(0.78, 0.22, cr) + 0.12 * sin(hud_time * (freq * 1.4)) * cr, 0.12, 0.85)
+		var c := Color(0.72, 0.35, 1.0).lerp(Color(0.92, 0.82, 1.0), cr * 0.5)
+		boss_aura_mat.albedo_color = Color(c.r, c.g, c.b, alpha)
+		boss_aura_mat.emission = c * lerpf(1.0, 0.32, cr)
 	elif boss.is_berserk():
 		boss_aura_ring.visible = true
 		var p := 1.0 + 0.08 * sin(hud_time * 12.0)
@@ -594,10 +633,109 @@ func _update_boss_aura(_delta: float) -> void:
 	else:
 		boss_aura_ring.visible = false
 
+func _build_slow_telegraph() -> void:
+	var hit_r := float(ConfigDB.b("slow", {}).get("hitRange", 2.8))
+	slow_telegraph_root = Node3D.new()
+	slow_telegraph_root.visible = false
+	add_child(slow_telegraph_root)
+
+	slow_telegraph_outer = MeshInstance3D.new()
+	var outer_t := TorusMesh.new()
+	outer_t.inner_radius = maxf(hit_r - 0.11, 0.2)
+	outer_t.outer_radius = hit_r + 0.04
+	outer_t.rings = 56
+	outer_t.ring_segments = 10
+	slow_telegraph_outer.mesh = outer_t
+	slow_telegraph_outer.scale = Vector3(1.0, 0.12, 1.0)
+	slow_telegraph_outer_mat = StandardMaterial3D.new()
+	slow_telegraph_outer_mat.albedo_color = Color(1.0, 0.36, 0.12, 0.90)
+	slow_telegraph_outer_mat.emission_enabled = true
+	slow_telegraph_outer_mat.emission = Color(1.0, 0.34, 0.10)
+	slow_telegraph_outer_mat.emission_energy_multiplier = 1.6
+	slow_telegraph_outer_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	slow_telegraph_outer_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	slow_telegraph_outer_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	slow_telegraph_outer.material_override = slow_telegraph_outer_mat
+	slow_telegraph_outer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	slow_telegraph_outer.position.y = 0.04
+	slow_telegraph_root.add_child(slow_telegraph_outer)
+
+	slow_telegraph_fill = MeshInstance3D.new()
+	var fill_m := CylinderMesh.new()
+	fill_m.top_radius = hit_r - 0.04
+	fill_m.bottom_radius = hit_r - 0.04
+	fill_m.height = 0.015
+	fill_m.radial_segments = 48
+	slow_telegraph_fill.mesh = fill_m
+	slow_telegraph_fill_mat = StandardMaterial3D.new()
+	slow_telegraph_fill_mat.albedo_color = Color(1.0, 0.24, 0.08, 0.18)
+	slow_telegraph_fill_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	slow_telegraph_fill_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	slow_telegraph_fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	slow_telegraph_fill.material_override = slow_telegraph_fill_mat
+	slow_telegraph_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	slow_telegraph_fill.position.y = 0.025
+	slow_telegraph_root.add_child(slow_telegraph_fill)
+
+	slow_telegraph_inner = MeshInstance3D.new()
+	var inner_t := TorusMesh.new()
+	inner_t.inner_radius = maxf(hit_r - 0.09, 0.15)
+	inner_t.outer_radius = hit_r
+	inner_t.rings = 48
+	inner_t.ring_segments = 8
+	slow_telegraph_inner.mesh = inner_t
+	slow_telegraph_inner.scale = Vector3(1.0, 0.12, 1.0)
+	slow_telegraph_inner_mat = StandardMaterial3D.new()
+	slow_telegraph_inner_mat.albedo_color = Color(1.0, 0.78, 0.24, 0.92)
+	slow_telegraph_inner_mat.emission_enabled = true
+	slow_telegraph_inner_mat.emission = Color(1.0, 0.74, 0.22)
+	slow_telegraph_inner_mat.emission_energy_multiplier = 1.9
+	slow_telegraph_inner_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	slow_telegraph_inner_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	slow_telegraph_inner_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	slow_telegraph_inner.material_override = slow_telegraph_inner_mat
+	slow_telegraph_inner.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	slow_telegraph_inner.position.y = 0.045
+	slow_telegraph_root.add_child(slow_telegraph_inner)
+
+func update_slow_telegraph_now() -> void:
+	_update_slow_telegraph(0.0)
+
+func _update_slow_telegraph(delta: float) -> void:
+	if slow_telegraph_root == null or boss == null:
+		return
+	var active: bool = phase == Phase.PLAY and boss.slow_target_locked and (boss.state == boss.St.SLOW_WINDUP or (boss.state == boss.St.SLOW_DASH and not boss.slow_hit_done))
+	if active:
+		slow_telegraph_fade = 1.0
+		slow_telegraph_root.visible = true
+		slow_telegraph_root.global_position = Vector3(boss.slow_target_pos.x, 0.0, boss.slow_target_pos.z)
+		var prog: float = boss.slow_telegraph_progress()
+		# 内圈随下砸进度从外向内收缩，直观提示砸地时机。
+		var s := lerpf(1.0, 0.16, prog)
+		slow_telegraph_inner.scale = Vector3(s, 0.12, s)
+		slow_telegraph_outer_mat.albedo_color.a = 0.90
+		slow_telegraph_inner_mat.albedo_color.a = 0.92
+		slow_telegraph_fill_mat.albedo_color.a = lerpf(0.14, 0.30, prog)
+	elif slow_telegraph_fade > 0.0:
+		slow_telegraph_fade = maxf(0.0, slow_telegraph_fade - delta * 6.5)
+		slow_telegraph_outer_mat.albedo_color.a = 0.90 * slow_telegraph_fade
+		slow_telegraph_inner_mat.albedo_color.a = 0.92 * slow_telegraph_fade
+		slow_telegraph_fill_mat.albedo_color.a = 0.24 * slow_telegraph_fade
+		if slow_telegraph_fade <= 0.01:
+			slow_telegraph_root.visible = false
+	else:
+		slow_telegraph_root.visible = false
+
 func _physics_process(delta: float) -> void:
 	if phase != Phase.PLAY:
 		return
+	if tutorial_paused:
+		if tutorial_required_action != "" and player != null and player.consume_script_press(tutorial_required_action):
+			_resume_tutorial_with_action()
+		return
 	fight_time += delta
+	if tutorial_active:
+		_update_tutorial(delta)
 	if output_window:
 		output_timer -= delta
 		if output_timer <= 0.0:
@@ -623,26 +761,57 @@ func _update_camera(delta: float, snap: bool = false) -> void:
 		var new_yaw := lerp_angle(cur_yaw, dst_yaw, yaw_t)
 		cam_dir = Vector3(sin(new_yaw), 0.0, cos(new_yaw)).normalized()
 	var dir := cam_dir
-	var dist := float(ConfigDB.a("cameraDistance", 6.2))
-	var height := float(ConfigDB.a("cameraHeight", 3.0))
+	var boss_air := maxf(0.0, bpos.y)
+	var air_ratio := clampf(boss_air / 5.2, 0.0, 1.0)
+	var air_rate := 7.0 if air_ratio > cam_air_blend else 5.2
+	cam_air_blend = air_ratio if snap else lerpf(cam_air_blend, air_ratio, 1.0 - exp(-air_rate * delta))
+	var base_dist := float(ConfigDB.a("cameraDistance", 6.2))
+	var dist := base_dist + 1.80 * cam_air_blend
+	cam_dist_current = dist
+	var height := float(ConfigDB.a("cameraHeight", 3.0)) - 0.35 * cam_air_blend
 	var side := dir.cross(Vector3.UP).normalized()
 	cam_side = side
 	var target := ppos - dir * dist + side * float(ConfigDB.a("cameraSideOffset", 1.6)) + Vector3(0, height, 0)
 	var smooth := float(ConfigDB.a("cameraSmooth", 8))
 	var cam_t := 1.0 if snap else (1.0 - exp(-smooth * delta))
 	camera.global_position = camera.global_position.lerp(target, cam_t)
-	var look := bpos.lerp(ppos, 0.25) + Vector3(0, float(ConfigDB.a("cameraLookHeight", 1.4)), 0)
-	look += side * float(ConfigDB.a("cameraLookSideOffset", 0.9))
+	var bground := Vector3(bpos.x, 0.0, bpos.z)
+	if boss.slow_target_locked:
+		bground = bground.lerp(boss.slow_target_pos, 0.45)
+	var look := bground.lerp(ppos, 0.28) + Vector3(0, float(ConfigDB.a("cameraLookHeight", 1.4)) + boss_air * 0.32, 0)
+	look += side * float(ConfigDB.a("cameraLookSideOffset", 0.9)) * (1.0 - 0.25 * cam_air_blend)
 	camera.look_at(look, Vector3.UP)
 	_apply_shake(delta, side)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("mute"):
 		Sfx.toggle_muted()
+	if tutorial_paused and tutorial_required_action != "" and event.is_action_pressed(tutorial_required_action):
+		_resume_tutorial_with_action()
+		get_viewport().set_input_as_handled()
+		return
 	if phase == Phase.TITLE and event.is_action_pressed("confirm"):
-		start_fight()
+		_start_from_title()
 	elif (phase == Phase.WIN or phase == Phase.LOSE) and event.is_action_pressed("confirm"):
 		start_fight()
+
+func is_tutorial_completed() -> bool:
+	var cfg := ConfigFile.new()
+	var err := cfg.load(TUTORIAL_SAVE_PATH)
+	if err != OK:
+		return false
+	return bool(cfg.get_value("tutorial", "completed", false))
+
+func set_tutorial_completed(done: bool) -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("tutorial", "completed", done)
+	cfg.save(TUTORIAL_SAVE_PATH)
+
+func _start_from_title() -> void:
+	if not is_tutorial_completed():
+		_begin_tutorial()
+	else:
+		_begin()
 
 func start_fight() -> void:
 	get_tree().set_meta("autostart", true)
@@ -663,23 +832,288 @@ func _show_title() -> void:
 	title_panel.visible = true
 	hud.visible = false
 	end_panel.visible = false
+	if tutorial_panel != null:
+		tutorial_panel.visible = false
 
-func _begin() -> void:
-	phase = Phase.PLAY
-	title_panel.visible = false
-	end_panel.visible = false
-	hud.visible = true
+func _reset_combat_actors() -> void:
+	player.state = player.St.MOVE
+	player.hp = player.max_hp()
+	player.stamina = player.max_stamina()
+	player.exhausted = false
+	player.potions = int(ConfigDB.p("potionCount", 3))
+	player.blocking = false
+	player.parry_timer = 0.0
+	player.parry_cd = 0.0
+	player.velocity = Vector3.ZERO
+	boss._ground_boss()
+	boss.hp = boss.max_hp()
+	boss.berserk_left = 0
+	boss.last_move = ""
+	boss.current_move = ""
+	boss.latest_move = ""
+	boss.interrupt = 0.0
+	boss.pending_charge_after_retreat = false
+	boss.state = boss.St.IDLE
+	boss.timer = 1.2
 	marks = 0
 	output_window = false
+	output_timer = 0.0
 	fight_time = 0.0
+	damage_normal = 0.0
+	damage_window = 0.0
+	marks_earned = 0
 	hp_trail_val = player.max_hp()
 	boss_trail_val = boss.max_hp()
+	cam_air_blend = 0.0
+	slow_telegraph_fade = 0.0
+	if slow_telegraph_root != null:
+		slow_telegraph_root.visible = false
 	if player_trail != null:
 		player_trail.clear()
 	if boss_trail != null:
 		boss_trail.clear()
+	_reset_positions()
+
+func _begin() -> void:
+	tutorial_active = false
+	tutorial_paused = false
+	tutorial_step = TutStep.NONE
+	tutorial_required_action = ""
+	if tutorial_panel != null:
+		tutorial_panel.visible = false
+	if player != null and player.view != null:
+		player.view.frozen = false
+	if boss != null and boss.view != null:
+		boss.view.frozen = false
+	boss.tutorial_controlled = false
+	phase = Phase.PLAY
+	title_panel.visible = false
+	end_panel.visible = false
+	hud.visible = true
+	_reset_combat_actors()
+
+func _begin_tutorial() -> void:
+	_begin()
+	tutorial_active = true
+	tutorial_paused = false
+	boss.tutorial_controlled = true
+	_start_tutorial_step(TutStep.STEP1_FAST)
+
+func _start_tutorial_step(step: int) -> void:
+	tutorial_step = step
+	tutorial_substate = "prep"
+	tutorial_timer = 0.35
+	tutorial_required_action = ""
+	_set_tutorial_paused(false)
+	player.state = player.St.MOVE
+	player.velocity = Vector3.ZERO
+	player.blocking = false
+	player.attack_phase = ""
+	player.stamina = player.max_stamina()
+	player.exhausted = false
+	player.hp = maxf(player.hp, player.max_hp() * 0.8)
+	player.rotation.y = 0.0
+	boss.rotation.y = 0.0
+	boss._ground_boss()
+	boss.berserk_left = 0
 	boss.state = boss.St.IDLE
-	boss.timer = 1.2
+	boss.timer = 99.0
+	match step:
+		TutStep.STEP1_FAST:
+			boss.global_position = Vector3(0.0, 0.0, -1.6)
+			player.global_position = Vector3(0.0, 0.0, 1.6)
+			boss.reset_physics_interpolation()
+			player.reset_physics_interpolation()
+			_update_camera(1.0, true)
+		TutStep.STEP2_SLOW:
+			boss.global_position = Vector3(0.0, 0.0, -3.0)
+			player.global_position = Vector3(0.0, 0.0, 2.5)
+			boss.reset_physics_interpolation()
+			player.reset_physics_interpolation()
+			_update_camera(1.0, true)
+		TutStep.STEP3_CHARGE:
+			boss.global_position = Vector3(0.0, 0.0, -1.2)
+			player.global_position = Vector3(0.0, 0.0, 1.2)
+			boss.reset_physics_interpolation()
+			player.reset_physics_interpolation()
+			_update_camera(1.0, true)
+		TutStep.STEP4_BREAK:
+			marks = int(ConfigDB.a("marksRequired", 3))
+			boss.global_position = Vector3(0.0, 0.0, -3.2)
+			player.global_position = Vector3(0.0, 0.0, 2.0)
+			boss.reset_physics_interpolation()
+			player.reset_physics_interpolation()
+			_update_camera(1.0, true)
+
+func _set_tutorial_paused(paused: bool, step_title: String = "", body_text: String = "", key_text: String = "", req_action: String = "") -> void:
+	tutorial_paused = paused
+	tutorial_required_action = req_action if paused else ""
+	if player != null and player.view != null:
+		player.view.frozen = paused
+	if boss != null and boss.view != null:
+		boss.view.frozen = paused
+	if tutorial_panel != null:
+		tutorial_panel.visible = paused
+		if paused:
+			tutorial_step_label.text = step_title
+			tutorial_body_label.text = body_text
+			tutorial_key_label.text = key_text
+
+func _resume_tutorial_with_action() -> void:
+	var act := tutorial_required_action
+	_set_tutorial_paused(false)
+	if player != null and act != "":
+		player.trigger_tutorial_action(act)
+	tutorial_substate = "wait_resolve"
+	if tutorial_step == TutStep.STEP4_BREAK:
+		tutorial_substate = "wait_window"
+
+func _update_tutorial(delta: float) -> void:
+	if not tutorial_active or tutorial_paused:
+		return
+	match tutorial_step:
+		TutStep.STEP1_FAST:
+			if tutorial_substate == "prep":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					boss.force_move("fast")
+					boss.fast_hits = 1
+					tutorial_substate = "wait_pause"
+			elif tutorial_substate == "wait_pause":
+				if boss.state == boss.St.FAST_WINDUP and boss.timer <= 0.09:
+					_set_tutorial_paused(
+						true,
+						"新手教学 1 / 4 · 快刀精准防御",
+						"Boss 出快刀了！在命中瞬间按下防御键，触发【精准防御】弹开攻击并获得印记。",
+						"按【鼠标右键 / LB】精准防御",
+						"block"
+					)
+			elif tutorial_substate == "wait_resolve":
+				if boss.state == boss.St.REPOSITION or boss.state == boss.St.IDLE:
+					if marks >= 1:
+						tutorial_substate = "next_delay"
+						tutorial_timer = 0.75
+					else:
+						tutorial_substate = "retry_wait"
+						tutorial_timer = 0.75
+				elif boss.state == boss.St.FAST_RECOVER:
+					tutorial_substate = "retry_wait"
+					tutorial_timer = 0.75
+			elif tutorial_substate == "retry_wait":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					banner("未触发精准防御，再试一次", Color(1.0, 0.75, 0.4))
+					_start_tutorial_step(TutStep.STEP1_FAST)
+			elif tutorial_substate == "next_delay":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					_start_tutorial_step(TutStep.STEP2_SLOW)
+
+		TutStep.STEP2_SLOW:
+			if tutorial_substate == "prep":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					boss.slow_force_normal = true
+					boss.force_move("slow")
+					tutorial_substate = "wait_pause"
+			elif tutorial_substate == "wait_pause":
+				if boss.state == boss.St.SLOW_DASH and not boss.slow_hit_done and boss.slow_time_to_impact() <= 0.20:
+					_set_tutorial_paused(
+						true,
+						"新手教学 2 / 4 · 慢刀跳劈闪避",
+						"高跳斜劈不可防御！看准地面落点红圈，在砸地瞬间按下闪避触发【完美闪避】。",
+						"按【空格 / B】完美闪避",
+						"dodge"
+					)
+			elif tutorial_substate == "wait_resolve":
+				if boss.state == boss.St.REPOSITION or boss.state == boss.St.IDLE:
+					if marks >= 2:
+						tutorial_substate = "next_delay"
+						tutorial_timer = 0.75
+					else:
+						tutorial_substate = "retry_wait"
+						tutorial_timer = 0.75
+				elif boss.state == boss.St.SLOW_RECOVER:
+					tutorial_substate = "retry_wait"
+					tutorial_timer = 0.75
+			elif tutorial_substate == "retry_wait":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					banner("未触发完美闪避，再试一次", Color(1.0, 0.75, 0.4))
+					_start_tutorial_step(TutStep.STEP2_SLOW)
+			elif tutorial_substate == "next_delay":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					_start_tutorial_step(TutStep.STEP3_CHARGE)
+
+		TutStep.STEP3_CHARGE:
+			if tutorial_substate == "prep":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					boss.force_move("charge")
+					boss.charge_total = 9.0
+					boss.timer = 9.0
+					tutorial_substate = "wait_pause"
+			elif tutorial_substate == "wait_pause":
+				if boss.state == boss.St.CHARGE and boss.timer <= 8.75:
+					_set_tutorial_paused(
+						true,
+						"新手教学 3 / 4 · 攻击打断蓄力",
+						"Boss 正在紫色蓄力，放任不管会进入狂暴！连续轻攻击即可打断蓄力并获得印记。",
+						"按【鼠标左键 / RB】开始攻击（连砍打断）",
+						"attack"
+					)
+			elif tutorial_substate == "wait_resolve":
+				if boss.state == boss.St.REPOSITION or boss.state == boss.St.IDLE:
+					tutorial_substate = "next_delay"
+					tutorial_timer = 0.75
+				elif boss.state == boss.St.CHARGE_RECOVER:
+					boss.berserk_left = 0
+					tutorial_substate = "retry_wait"
+					tutorial_timer = 0.75
+			elif tutorial_substate == "retry_wait":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					banner("蓄力未打断，再来一次", Color(1.0, 0.75, 0.4))
+					_start_tutorial_step(TutStep.STEP3_CHARGE)
+			elif tutorial_substate == "next_delay":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					_start_tutorial_step(TutStep.STEP4_BREAK)
+
+		TutStep.STEP4_BREAK:
+			if tutorial_substate == "prep":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0:
+					_set_tutorial_paused(
+						true,
+						"新手教学 4 / 4 · 破防技与输出",
+						"3 格印记已满！释放【破防技】瞬间突进打断 Boss，使其跪地进入高伤害输出状态。",
+						"按【F / Y】释放破防技",
+						"break_skill"
+					)
+			elif tutorial_substate == "wait_window":
+				if output_window:
+					tutorial_substate = "window"
+					tutorial_timer = 2.8
+					banner("Boss 破防跪地！按左键全力输出", Color(1.0, 0.85, 0.35))
+				elif player.state != player.St.BREAK:
+					tutorial_substate = "prep"
+					tutorial_timer = 0.3
+			elif tutorial_substate == "window":
+				tutorial_timer -= delta
+				if tutorial_timer <= 0.0 or not output_window:
+					_finish_tutorial()
+
+func _finish_tutorial() -> void:
+	set_tutorial_completed(true)
+	tutorial_step = TutStep.DONE
+	tutorial_active = false
+	tutorial_paused = false
+	boss.tutorial_controlled = false
+	_set_tutorial_paused(false)
+	_reset_combat_actors()
+	banner("教学完成，正式战斗开始！", Color(0.55, 1.0, 0.72))
 
 # ---------- 核心循环 ----------
 
@@ -736,10 +1170,12 @@ func player_swing_hits(damage: float, reach: float, arc_deg: float) -> void:
 			damage_window += damage
 		else:
 			damage_normal += damage
-		boss.add_interrupt(float(c.get("interruptPerHit", 15)))
-		popup("打断 +%d" % int(c.get("interruptPerHit", 15)), Color(0.8, 0.6, 1.0), boss.global_position + Vector3(0, 3.0, 0))
+		var iph := 35.0 if (tutorial_active and tutorial_step == TutStep.STEP3_CHARGE) else float(c.get("interruptPerHit", 18))
+		boss.add_interrupt(iph)
+		var cr: float = boss.charge_interrupt_ratio()
+		popup("-%d" % int(round(damage * 0.5)), Color(0.86, 0.72, 1.0), boss.global_position + Vector3(0, 3.0, 0))
 		Sfx.duck("swing", -12.0)
-		Sfx.play("hit", 1.12, 0.8)
+		Sfx.play("hit", 1.04 + 0.36 * cr, 0.4 + 2.2 * cr)
 		_impact_feedback("interrupt")
 		return
 	boss.take_damage(damage)
@@ -774,14 +1210,17 @@ func on_break_arrived() -> void:
 	output_window = true
 	output_timer = float(ConfigDB.b("outputWindow", {}).get("duration", 6.0))
 	Sfx.play("slam", 0.78, 3.5)
-	banner("输出窗口", Color(1.0, 0.75, 0.2))
+
+func on_slow_slam_impact(pos: Vector3, hit_player: bool) -> void:
+	spawn_ring(pos + Vector3(0, 0.06, 0), Color(1.0, 0.42, 0.14), 5.6, 0.38)
+	spawn_sparks(pos + Vector3(0, 0.2, 0), Color(1.0, 0.55, 0.20), 1.35)
+	shake(0.18 if hit_player else 0.11, Vector3.UP)
 
 func _end_output_window() -> void:
 	output_window = false
 	output_timer = 0.0
 	marks = 0
 	boss.exit_output()
-	banner("输出窗口结束", Color(0.8, 0.85, 1.0))
 
 func on_player_dead() -> void:
 	Sfx.stop("boss_charge")
@@ -1242,6 +1681,8 @@ func _build_ui() -> void:
 	interrupt_bar = _bar(Vector2(300, 4), Color(0.68, 0.42, 0.95))
 	interrupt_bar.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	interrupt_bar.position = Vector2(-150, 36)
+	interrupt_bar.visible = false
+	interrupt_label.visible = false
 	hud.add_child(interrupt_bar)
 
 	status_label = _label("", 14, Color(1.0, 0.38, 0.32))
@@ -1255,6 +1696,7 @@ func _build_ui() -> void:
 	window_label.position = Vector2(-160, 44)
 	window_label.size = Vector2(320, 22)
 	window_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	window_label.visible = false
 	hud.add_child(window_label)
 	window_bar = _bar(Vector2(240, 4), Color(1.0, 0.82, 0.30))
 	window_bar.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -1400,7 +1842,7 @@ func _build_ui() -> void:
 	dim.color = Color(0.05, 0.05, 0.07, 0.72)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	title_panel.add_child(dim)
-	var title := _label("战斗向微型原型 v0.8", 44)
+	var title := _label("战斗向微型原型 v0.10", 44)
 	title.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	title.position = Vector2(-230, 70)
 	title_panel.add_child(title)
@@ -1429,8 +1871,58 @@ func _build_ui() -> void:
 	start_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	start_btn.position = Vector2(330, -120)
 	start_btn.size = Vector2(160, 44)
-	start_btn.pressed.connect(_begin)
+	start_btn.pressed.connect(_start_from_title)
 	title_panel.add_child(start_btn)
+
+	replay_tutorial_btn = Button.new()
+	replay_tutorial_btn.text = "重玩教学"
+	replay_tutorial_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	replay_tutorial_btn.position = Vector2(150, -120)
+	replay_tutorial_btn.size = Vector2(160, 44)
+	replay_tutorial_btn.pressed.connect(_begin_tutorial)
+	title_panel.add_child(replay_tutorial_btn)
+
+	# 新手教学暂停提示卡（底部偏上居中，不遮挡角色与地面落点圈）
+	tutorial_panel = Panel.new()
+	var tp_style := StyleBoxFlat.new()
+	tp_style.bg_color = Color(0.05, 0.06, 0.09, 0.90)
+	tp_style.border_color = Color(1.0, 0.80, 0.30, 0.95)
+	tp_style.set_border_width_all(2)
+	tp_style.set_corner_radius_all(8)
+	tutorial_panel.add_theme_stylebox_override("panel", tp_style)
+	tutorial_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	tutorial_panel.position = Vector2(-280, -230)
+	tutorial_panel.size = Vector2(560, 146)
+	tutorial_panel.visible = false
+	ui.add_child(tutorial_panel)
+
+	tutorial_step_label = _label("", 16, Color(1.0, 0.84, 0.34))
+	tutorial_step_label.position = Vector2(20, 12)
+	tutorial_step_label.size = Vector2(520, 24)
+	tutorial_panel.add_child(tutorial_step_label)
+
+	tutorial_body_label = _label("", 16, Color(0.95, 0.96, 0.98))
+	tutorial_body_label.position = Vector2(20, 42)
+	tutorial_body_label.size = Vector2(520, 52)
+	tutorial_body_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tutorial_panel.add_child(tutorial_body_label)
+
+	var key_bg := Panel.new()
+	var kb_style := StyleBoxFlat.new()
+	kb_style.bg_color = Color(1.0, 0.82, 0.28, 0.18)
+	kb_style.border_color = Color(1.0, 0.84, 0.36, 0.85)
+	kb_style.set_border_width_all(1)
+	kb_style.set_corner_radius_all(5)
+	key_bg.add_theme_stylebox_override("panel", kb_style)
+	key_bg.position = Vector2(20, 98)
+	key_bg.size = Vector2(520, 34)
+	tutorial_panel.add_child(key_bg)
+
+	tutorial_key_label = _label("", 18, Color(1.0, 0.92, 0.50))
+	tutorial_key_label.position = Vector2(20, 102)
+	tutorial_key_label.size = Vector2(520, 28)
+	tutorial_key_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tutorial_panel.add_child(tutorial_key_label)
 
 	end_panel = Control.new()
 	end_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1535,17 +2027,10 @@ func _update_hud(delta: float = 0.016) -> void:
 	boss_hp_trail.max_value = bmax
 	boss_hp_trail.value = boss_trail_val
 
-	# Boss 蓄力打断条（带百分比提示）
-	var charging: bool = boss.is_charging()
-	interrupt_bar.visible = charging
-	interrupt_label.visible = charging
-	if charging:
-		var c: Dictionary = ConfigDB.b("charge", {})
-		var imax := float(c.get("interruptMax", 100))
-		interrupt_bar.max_value = imax
-		interrupt_bar.value = boss.interrupt
-		var ipct := int(round(clampf(boss.interrupt / maxf(imax, 1.0), 0.0, 1.0) * 100.0))
-		interrupt_label.text = "打断 %d%%" % ipct
+	# v0.10：去掉蓄力打断百分比和进度条，改用 Boss 紫光与音效反馈。
+	interrupt_bar.visible = false
+	interrupt_label.visible = false
+	interrupt_label.text = ""
 
 	# Boss 狂暴状态脉冲提示
 	if boss.is_berserk():
@@ -1555,13 +2040,7 @@ func _update_hud(delta: float = 0.016) -> void:
 	else:
 		status_label.text = ""
 
-	# 输出窗口倒计时与进度条
-	if output_window:
-		var wdur := float(ConfigDB.b("outputWindow", {}).get("duration", 6.0))
-		window_label.text = "输出窗口 %.1f 秒" % maxf(output_timer, 0.0)
-		window_bar.visible = true
-		window_bar.max_value = wdur
-		window_bar.value = maxf(output_timer, 0.0)
-	else:
-		window_label.text = ""
-		window_bar.visible = false
+	# v0.10：去掉输出窗口倒计时文字与进度条，让玩家直接通过 Boss 跪地姿态和伤害数字读。
+	window_label.text = ""
+	window_label.visible = false
+	window_bar.visible = false

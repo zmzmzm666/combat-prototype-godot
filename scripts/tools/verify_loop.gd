@@ -337,6 +337,8 @@ func _run() -> void:
 	# ---- 精力耗尽 ----
 	await wait_until(func(): return p.state == p.St.MOVE, 2.0)
 	reset_player()
+	b.state = b.St.IDLE
+	b.timer = 5.0
 	p.stamina = 12.0
 	p.press("dodge")
 	await frames(2)
@@ -387,6 +389,7 @@ func _run() -> void:
 	check("攻击出招后不能被闪避取消", p.state == p.St.ATTACK, "state=%d phase=%s" % [p.state, p.attack_phase])
 
 	_run_v09_checks()
+	await _run_v10_checks()
 
 	print("---- 验证结束：%d 项失败 ----" % fails)
 	quit(1 if fails > 0 else 0)
@@ -672,3 +675,175 @@ func _run_v09_checks() -> void:
 	check("v0.9 蓄力后隔一招恢复直接蓄力和后撤蓄力", (between == "fast" or between == "slow") and int(restored["charge"]) > 0 and int(restored["retreat"]) > 0, "中间招式=%s %s" % [between, _v09_format(restored, 500)])
 
 	sfx._streams = saved_streams
+
+
+# ---- v0.10：精简 HUD、慢刀高跳斜劈与镜头联动、蓄力纯视觉反馈、4 步新手教学 ----
+func _run_v10_checks() -> void:
+	var p = game.player
+	var b = game.boss
+	var cfg: Node = root.get_node("ConfigDB")
+	var base_cam_dist: float = float(cfg.a("cameraDistance", 5.2))
+
+	# 1. HUD 精简：蓄力时无打断条/百分比；输出窗口时无倒计时/进度条/横幅
+	game._begin()
+	p.scripted = true
+	reset_player()
+	place(2.4)
+	b.force_move("charge")
+	await frames(4)
+	var charge_hud_clean: bool = (not game.interrupt_bar.visible) and (not game.interrupt_label.visible) and game.interrupt_label.text == ""
+	check("v0.10 蓄力期间隐藏打断进度条与百分比", charge_hud_clean, "bar_vis=%s lbl_vis=%s txt='%s'" % [str(game.interrupt_bar.visible), str(game.interrupt_label.visible), game.interrupt_label.text])
+
+	# 2. 蓄力无条视觉反馈：受击后 charge_visual_strength 明显下降，打满 100 正常打断
+	var str_start: float = b.charge_visual_strength
+	b.add_interrupt(36.0)
+	await frames(3)
+	var str_mid: float = b.charge_visual_strength
+	b.add_interrupt(36.0)
+	await frames(3)
+	var str_high: float = b.charge_visual_strength
+	var broken: bool = b.add_interrupt(36.0)
+	check("v0.10 蓄力受击紫光强度随打断进度递减且正常打断", str_mid < str_start and str_high < str_mid and broken, "str %.2f->%.2f->%.2f broken=%s" % [str_start, str_mid, str_high, str(broken)])
+
+	# 3. 输出窗口期间隐藏倒计时与进度条、无输出窗口横幅
+	game.marks = int(cfg.a("marksRequired", 3))
+	game.banner_label.visible = false
+	game.banner_label.text = ""
+	game.on_break_arrived()
+	await frames(3)
+	var win_hud_clean: bool = game.output_window and (not game.window_bar.visible) and (not game.window_label.visible) and game.window_label.text == "" and (not game.banner_label.text.contains("输出窗口"))
+	check("v0.10 输出窗口期间隐藏倒计时、进度条与提示横幅", win_hud_clean, "win=%s bar=%s lbl=%s txt='%s' banner='%s'" % [str(game.output_window), str(game.window_bar.visible), str(game.window_label.visible), game.window_label.text, game.banner_label.text])
+	game._end_output_window()
+	await frames(2)
+
+	# 4. 慢刀高跳斜劈：高度、最高点锁点、落点圈可见、空中不提前判定、跑出圈外不掉血、落地 y=0、镜头拉远/视锥内/回正
+	game._begin()
+	p.scripted = true
+	reset_player()
+	place(6.0)
+	await frames(5)
+	var cam_dist_ground: float = game.cam_dist_current
+	b.slow_force_normal = true
+	b.force_move("slow")
+	var max_y: float = 0.0
+	var locked_pos: Vector3 = Vector3.ZERO
+	var saw_lock: bool = false
+	var ring_visible_at_lock: bool = false
+	var midair_hit_occurred: bool = false
+	var max_cam_dist: float = cam_dist_ground
+	var max_cam_air_blend: float = 0.0
+	var frustum_ok: bool = false
+	var moved_out: bool = false
+	var recorded_land: bool = false
+	var land_pos: Vector3 = Vector3.ZERO
+	var hp_start: float = p.hp
+	var t: float = 0.0
+	while t < 3.5:
+		await physics_frame
+		await process_frame
+		t += 1.0 / 60.0
+		max_y = maxf(max_y, b.global_position.y)
+		max_cam_dist = maxf(max_cam_dist, game.cam_dist_current)
+		max_cam_air_blend = maxf(max_cam_air_blend, game.cam_air_blend)
+		if b.global_position.y > 0.25 and (b.slow_hit_done or p.hp < hp_start):
+			midair_hit_occurred = true
+		if b.slow_target_locked and not saw_lock:
+			saw_lock = true
+			locked_pos = b.slow_target_pos
+			ring_visible_at_lock = game.slow_telegraph_root.visible
+			# 检查最高点相机视锥是否同时包含玩家、落点与空中 Boss
+			var cam: Camera3D = game.camera
+			frustum_ok = cam.is_position_in_frustum(p.global_position + Vector3(0, 1.0, 0)) and cam.is_position_in_frustum(locked_pos + Vector3(0, 0.1, 0)) and cam.is_position_in_frustum(b.global_position + Vector3(0, 1.0, 0))
+		if saw_lock and not moved_out:
+			# 锁点后把玩家移到落点圈外 4.5m，验证落点不跟随且出圈不受伤
+			p.global_position = locked_pos + Vector3(4.5, 0.0, 0.0)
+			moved_out = true
+		if b.slow_hit_done and not recorded_land:
+			recorded_land = true
+			land_pos = b.global_position
+		if b.state == b.St.SLOW_RECOVER:
+			break
+	var land_err: float = Vector2(land_pos.x - locked_pos.x, land_pos.z - locked_pos.z).length()
+	var target_stayed_locked: bool = saw_lock and recorded_land and land_err < 0.05
+	var landed_clean: bool = b.state == b.St.SLOW_RECOVER and absf(b.global_position.y) < 0.01
+	var out_of_ring_safe: bool = absf(p.hp - hp_start) < 0.01
+	# 等待落点圈淡出和镜头回正
+	await frames(45)
+	await process_frame
+	var ring_hidden_after: bool = not game.slow_telegraph_root.visible
+	var cam_recovered: bool = game.cam_air_blend < 0.10 and absf(game.cam_dist_current - base_cam_dist) < 0.25
+	check("v0.10 慢刀高跳到达明显高度 (>=4.0m)", max_y >= 4.0, "max_y=%.2fm" % max_y)
+	check("v0.10 慢刀最高点锁死落点且显示地面落点圈", saw_lock and ring_visible_at_lock and target_stayed_locked, "lock=%s ring=%s land_err=%.3f" % [str(saw_lock), str(ring_visible_at_lock), land_err])
+	check("v0.10 慢刀空中绝不提前判定命中", not midair_hit_occurred, "midair_hit=%s" % str(midair_hit_occurred))
+	check("v0.10 玩家跑出落点圈外不受伤且 Boss 正常落地收招", out_of_ring_safe and landed_clean and ring_hidden_after, "hp=%.0f->%.0f y=%.3f state=%s ring_after=%s" % [hp_start, p.hp, b.global_position.y, b.state_name(), str(ring_hidden_after)])
+	check("v0.10 3C 镜头联动：高跳拉远且三要素在视锥内、落地平滑回正", (max_cam_dist - cam_dist_ground) >= 1.0 and frustum_ok and cam_recovered, "dist %.2f->%.2f->%.2f blend_max=%.2f frustum=%s" % [cam_dist_ground, max_cam_dist, game.cam_dist_current, max_cam_air_blend, str(frustum_ok)])
+
+	# 5. 新手教学完整 4 步状态机 + 持久化 + 开始界面「重玩教学」按钮
+	game.set_tutorial_completed(false)
+	game._show_title()
+	await frames(2)
+	var has_replay_btn: bool = game.replay_tutorial_btn != null and game.replay_tutorial_btn.text == "重玩教学"
+	check("v0.10 开始界面包含「重玩教学」按钮", has_replay_btn, "text='%s'" % (game.replay_tutorial_btn.text if game.replay_tutorial_btn != null else "null"))
+
+	# 首次进入应自动启动新手教学
+	game._start_from_title()
+	p.scripted = true
+	await frames(2)
+	var entered_tut: bool = game.tutorial_active and game.tutorial_step == game.TutStep.STEP1_FAST
+	check("v0.10 首次进入自动开启新手教学（第 1 步）", entered_tut, "active=%s step=%d" % [str(game.tutorial_active), game.tutorial_step])
+
+	# 第 1 步：快刀窗口暂停 -> 注入 block -> 弹反成功获得印记
+	var s1_paused := await wait_until(func(): return game.tutorial_paused and game.tutorial_required_action == "block", 3.0)
+	var s1_panel: bool = game.tutorial_panel.visible
+	p.press("block")
+	await frames(3)
+	p.release("block")
+	var s1_done := await wait_until(func(): return game.tutorial_step == game.TutStep.STEP2_SLOW, 4.0)
+	check("v0.10 教学第 1 步：快刀窗口暂停并按右键弹反推进", s1_paused and s1_panel and s1_done, "paused=%s panel=%s step=%d marks=%d" % [str(s1_paused), str(s1_panel), game.tutorial_step, game.marks])
+
+	# 第 2 步：慢刀跳劈窗口暂停 -> 注入 dodge -> 完美闪避推进
+	var s2_paused := await wait_until(func(): return game.tutorial_paused and game.tutorial_required_action == "dodge", 4.0)
+	p.press("dodge")
+	await frames(3)
+	p.release("dodge")
+	var s2_done := await wait_until(func(): return game.tutorial_step == game.TutStep.STEP3_CHARGE, 4.0)
+	check("v0.10 教学第 2 步：慢刀跳劈窗口暂停并按空格闪避推进", s2_paused and s2_done, "paused=%s step=%d marks=%d" % [str(s2_paused), game.tutorial_step, game.marks])
+
+	# 第 3 步：蓄力暂停 -> 注入 attack 连砍打断 -> 推进到第 4 步
+	var s3_paused := await wait_until(func(): return game.tutorial_paused and game.tutorial_required_action == "attack", 3.0)
+	p.press("attack")
+	await frames(3)
+	p.release("attack")
+	var atk_t: float = 0.0
+	while atk_t < 5.0 and game.tutorial_step == game.TutStep.STEP3_CHARGE:
+		await frames(12)
+		atk_t += 0.2
+		if game.boss.is_charging():
+			p.press("attack")
+			await frames(2)
+			p.release("attack")
+	var s3_done: bool = game.tutorial_step == game.TutStep.STEP4_BREAK
+	check("v0.10 教学第 3 步：蓄力暂停并连续攻击打断推进", s3_paused and s3_done, "paused=%s step=%d" % [str(s3_paused), game.tutorial_step])
+
+	# 第 4 步：满印记暂停 -> 注入 break_skill -> 破防输出窗口 -> 自动写入完成标记并无缝进正式战斗
+	var s4_paused := await wait_until(func(): return game.tutorial_paused and game.tutorial_required_action == "break_skill", 3.0)
+	p.press("break_skill")
+	await frames(3)
+	p.release("break_skill")
+	var s4_win := await wait_until(func(): return game.output_window, 2.5)
+	var tut_finished := await wait_until(func(): return (not game.tutorial_active) and game.is_tutorial_completed(), 5.0)
+	var seamless_fight: bool = game.phase == game.Phase.PLAY and (not b.tutorial_controlled) and game.marks == 0 and absf(p.hp - p.max_hp()) < 0.5
+	check("v0.10 教学第 4 步：破防技→输出窗口→写完成标记并无缝进正式战", s4_paused and s4_win and tut_finished and seamless_fight, "paused=%s win=%s finished=%s done_cfg=%s" % [str(s4_paused), str(s4_win), str(tut_finished), str(game.is_tutorial_completed())])
+
+	# 再次打开默认跳过教学；点击「重玩教学」可重新触发
+	game._show_title()
+	await frames(2)
+	game._start_from_title()
+	await frames(2)
+	var skipped_next: bool = (not game.tutorial_active) and game.phase == game.Phase.PLAY
+	game._show_title()
+	await frames(2)
+	game.replay_tutorial_btn.pressed.emit()
+	await frames(2)
+	var replayed: bool = game.tutorial_active and game.tutorial_step == game.TutStep.STEP1_FAST
+	check("v0.10 完成后默认跳过教学，重玩按钮可重新进入教学", skipped_next and replayed, "skipped=%s replayed=%s" % [str(skipped_next), str(replayed)])
